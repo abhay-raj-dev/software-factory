@@ -1,0 +1,17 @@
+{
+  "action": "labeled",
+  "label": { "name": "factory" },
+  "installation": { "id": 1 },
+  "repository": {
+    "full_name": "acme/widget",
+    "name": "widget",
+    "owner": { "login": "acme" }
+  },
+  "issue": {
+    "number": 42,
+    "title": "Add a health endpoint",
+    "body": "Expose GET /health for the factory server.",
+    "html_url": "https://github.com/acme/widget/issues/42",
+    "labels": [{ "name": "factory" }]
+  }
+}

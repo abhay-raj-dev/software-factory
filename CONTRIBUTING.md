@@ -1,0 +1,51 @@
+# Contributing
+
+Thanks for looking at the factory. The scaffold is small on purpose: a workflow engine, an HTTP API, and a GitHub App. Changes that keep those boundaries clear are the ones that help.
+
+## Prerequisites
+
+- Rust stable, 1.85 or newer (`rustup` installs the toolchain in `rust-toolchain.toml`, including rustfmt and clippy)
+- Node.js 22 or newer
+
+## Setup
+
+```bash
+cp .env.example .env
+cargo test --workspace
+npm --prefix apps/github-app ci
+npm --prefix apps/github-app test
+```
+
+`make ci` runs formatting, clippy, the TypeScript lint and typecheck, and both test suites. `make smoke` starts both processes and sends a signed webhook.
+
+## What to change where
+
+| You want to… | Look at |
+| --- | --- |
+| Add or change an SDLC stage | `crates/factory-core/src/workflow.rs`. The `transition` match names every stage and event, so a new one will not compile until you decide its edges. Add a unit test in the same file. |
+| Change when an issue is accepted or how a plan is built | `crates/factory-core/src/orchestrator.rs` |
+| Add a model provider | Implement `LlmProvider` in `crates/factory-core/src/llm.rs`. The server constructs `StubLlm` today; swap it in `factory-server` when a real provider exists. |
+| Run tools | Implement `Sandbox`. `DisabledSandbox` is the default and the HTTP API has no tool route. Do not shell out on the factory host. |
+| Change the JSON API | `crates/factory-server` and the parser in `apps/github-app/src/core-client.ts`. Update both tests. |
+| Change the GitHub comment or which label triggers a run | `apps/github-app/src` |
+
+## Checks before a pull request
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+npm --prefix apps/github-app run lint
+npm --prefix apps/github-app run typecheck
+npm --prefix apps/github-app test
+```
+
+GitHub Actions runs those on every pull request, plus `scripts/smoke.sh`.
+
+## Secrets
+
+Do not commit `.env`, private keys, or webhook secrets. `.env.example` holds placeholders only. The local value `dev-only-change-me` is for signing demo webhooks on your machine.
+
+## License
+
+By contributing, you agree that your contributions are licensed under the MIT license in `LICENSE`.

@@ -1,0 +1,11 @@
+{
+  "repository": "acme/widget",
+  "delivery_id": "local-demo",
+  "issue": {
+    "number": 42,
+    "title": "Add a health endpoint",
+    "body": "Expose GET /health for the factory server.",
+    "labels": ["factory"],
+    "html_url": "https://github.com/acme/widget/issues/42"
+  }
+}

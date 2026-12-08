@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+
+import { handleLabeledIssue, splitRepository } from "../src/handler.js";
+import { recordingCommenter, sampleIssue, sampleRun, scriptedCore } from "./helpers.js";
+
+describe("handleLabeledIssue", () => {
+  it("ignores labels other than the trigger", async () => {
+    const { core, requests } = scriptedCore(sampleRun());
+    const { commenter, comments } = recordingCommenter();
+
+    const result = await handleLabeledIssue({
+      label: "bug",
+      triggerLabel: "factory",
+      deliveryId: "delivery-1",
+      issue: sampleIssue(),
+      core,
+      commenter,
+    });
+
+    expect(result).toEqual({ acted: false, reason: "label_mismatch" });
+    expect(requests).toHaveLength(0);
+    expect(comments).toHaveLength(0);
+  });
+
+  it("asks the core for a plan and posts it as a comment", async () => {
+    const { core, requests } = scriptedCore(sampleRun());
+    const { commenter, comments } = recordingCommenter();
+
+    const result = await handleLabeledIssue({
+      label: "factory",
+      triggerLabel: "factory",
+      deliveryId: "delivery-1",
+      issue: sampleIssue({ labels: ["enhancement", "factory"] }),
+      core,
+      commenter,
+    });
+
+    expect(result.acted).toBe(true);
+    expect(requests).toEqual([
+      {
+        repository: "acme/widget",
+        delivery_id: "delivery-1",
+        issue: {
+          number: 42,
+          title: "Add a health endpoint",
+          body: "Expose GET /health.",
+          labels: ["enhancement", "factory"],
+          html_url: "https://github.com/acme/widget/issues/42",
+        },
+      },
+    ]);
+    expect(comments).toHaveLength(1);
+    const comment = comments[0];
+    expect(comment?.owner).toBe("acme");
+    expect(comment?.repo).toBe("widget");
+    expect(comment?.issueNumber).toBe(42);
+    expect(comment?.body).toContain("## Software Factory plan");
+    expect(comment?.body).toContain("`run-1`");
+    expect(comment?.body).toContain("placeholder");
+    expect(comment?.body).toContain("1. Confirm acceptance criteria from the issue body.");
+    expect(comment?.body).toContain("4. Open a pull request that references the issue.");
+    expect(comment?.body).toContain("[#42](https://github.com/acme/widget/issues/42)");
+    expect(comment?.body).toContain("`stub-planner-v0`");
+    expect(comment?.body).toContain("No code has been changed");
+  });
+
+  it("does not comment when triage rejects the issue", async () => {
+    const { core } = scriptedCore(
+      sampleRun({
+        stage: "rejected",
+        plan: null,
+        rejection_reason: "missing_trigger_label",
+      }),
+    );
+    const { commenter, comments } = recordingCommenter();
+
+    const result = await handleLabeledIssue({
+      label: "factory",
+      triggerLabel: "factory",
+      deliveryId: "delivery-1",
+      issue: sampleIssue({ labels: [] }),
+      core,
+      commenter,
+    });
+
+    expect(result).toEqual({ acted: false, reason: "not_planned", runId: "run-1" });
+    expect(comments).toHaveLength(0);
+  });
+});
+
+describe("splitRepository", () => {
+  it("splits owner and name", () => {
+    expect(splitRepository("acme/widget")).toEqual({ owner: "acme", repo: "widget" });
+  });
+
+  it("rejects names that are not owner/name", () => {
+    for (const name of ["widget", "/widget", "acme/", "acme/widget/extra", ""]) {
+      expect(() => splitRepository(name)).toThrow(/owner\/name/);
+    }
+  });
+});
