@@ -71,6 +71,8 @@ crates/factory-core       Workflow engine: stages, runs, LlmProvider, Sandbox, R
 crates/factory-store-pg   Postgres RunStore and sqlx migrations
 crates/factory-server     HTTP API. No tool endpoint.
 apps/github-app           GitHub App. Verifies webhooks and posts the plan comment.
+apps/github-app/app.yml   Least-privilege GitHub App manifest
+docs/permissions.md       Permission and event tables for that manifest
 fixtures/                 Sample POST /v1/runs body
 scripts/smoke.sh          Both processes, one signed webhook
 docker-compose.yml        Local Postgres
@@ -152,31 +154,45 @@ The demo signs `apps/github-app/fixtures/issues.labeled.json` with `GITHUB_WEBHO
 
 Do this when you want the comment to land on a real issue. Until then, dry-run is enough.
 
-1. Open **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**.
-2. **GitHub App name:** something unique, for example `software-factory-yourname`.
-3. **Homepage URL:** `https://github.com/abhay-raj-dev/software-factory`.
-4. **Webhook URL:** a public URL that forwards to `http://127.0.0.1:3000/api/github/webhooks`. For a laptop, create a channel at [smee.io](https://smee.io) and run:
+The manifest in [`apps/github-app/app.yml`](apps/github-app/app.yml) is the grant. Setup registers that grant, then writes `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, and `GITHUB_APP_PRIVATE_KEY` into `.env`. `FACTORY_DRY_RUN` stays as it was, so a new app does not post comments until you turn dry-run off. The private key stays with the TypeScript app.
 
-   ```bash
-   npx --yes smee-client \
-     --url https://smee.io/YOUR_CHANNEL \
-     --target http://127.0.0.1:3000/api/github/webhooks
-   ```
+```bash
+git clone https://github.com/abhay-raj-dev/software-factory.git
+cd software-factory
+npm --prefix apps/github-app ci && npm --prefix apps/github-app run setup
+```
 
-   Use the smee URL as the app's webhook URL. Webhook delivery is `POST /api/github/webhooks`.
-5. **Webhook secret:** generate one and set `GITHUB_WEBHOOK_SECRET` in `.env`. Do not reuse `dev-only-change-me` once the URL is public.
-6. **Repository permissions:**
-   - Issues: Read and write (read the issue, post the plan)
-   - Metadata: Read (GitHub requires this)
-   - Contents: Read and write, and Pull requests: Read and write, when you start the later implement and pull-request stages. They are unused today.
-7. **Subscribe to events:** Issues.
-8. **Where can this GitHub App be installed:** Only on this account, while you are developing.
-9. Create the app. Copy the **App ID** into `GITHUB_APP_ID`. Generate a private key, save the `.pem` outside git, and set `GITHUB_APP_PRIVATE_KEY_PATH` to its absolute path. `*.pem` is gitignored.
-10. Install the app on a repository you can label.
-11. Set `FACTORY_DRY_RUN=false`, restart `npm run dev`, and keep the core running. If you set `FACTORY_API_TOKEN`, set the same value in `.env` for both processes.
-12. On an issue in the installed repository, add the label `factory`.
+Open the URL the command prints. The page binds to `127.0.0.1` only. Choose your user account, or the organization that owns the repositories, because the manifest is private to that account. Paste an https webhook URL. For a laptop, create a channel at [smee.io](https://smee.io) and use that URL. Confirm the permissions, then create the app on GitHub. Leave the permissions unchanged. The command writes `.env` when GitHub redirects back.
 
-The app verifies the signature, reads `.github/factory.yml` and `AGENTS.md` from the repository **default branch** (never from a pull request head), `POST`s that snapshot with the issue to the core, and comments with the placeholder plan. The label match is exact and case-sensitive. `Factory` does not trigger. Dry-run does not call GitHub, so the demo run is plan-only.
+Forward the webhook while the app is running:
+
+```bash
+npx --yes smee-client \
+  --url https://smee.io/YOUR_CHANNEL \
+  --target http://127.0.0.1:3000/api/github/webhooks
+```
+
+Webhook delivery is `POST /api/github/webhooks`. Install the app on a repository you can label. Set `FACTORY_DRY_RUN=false`, restart `npm run dev`, and keep the core running. If you set `FACTORY_API_TOKEN`, set the same value for both processes. Add the label `factory` to an issue. The match is exact and case-sensitive. `Factory` does not trigger.
+
+The app verifies the signature, reads `.github/factory.yml` and `AGENTS.md` from the repository **default branch** (never from a pull request head), `POST`s that snapshot with the issue to the core, and comments with the placeholder plan. Dry-run does not call GitHub, so the demo run is plan-only.
+
+`actions`, `administration`, `secrets`, and `workflows` are not requested. The reason for each refusal is in [docs/permissions.md](docs/permissions.md). These are the same tables as that file.
+
+<!-- permissions:begin -->
+| Permission | Access | Why | Used by |
+| --- | --- | --- | --- |
+| `contents` | `write` | Create the branch and the squashed commit through the Git Data API. Write includes read. Tokens are narrowed again at mint time. | #10 |
+| `issues` | `write` | Read the triggering issue and post the plan, denial, and approval comments. Write includes read. | #1, #6, #7, #13 |
+| `metadata` | `read` | Required on every GitHub App. Reads collaborator permission for the write-access gate. | #7, #13 |
+| `pull_requests` | `write` | Open the draft pull request and read it back. Write includes read. | #10 |
+<!-- permissions:end -->
+
+<!-- events:begin -->
+| Event | Why | Used by |
+| --- | --- | --- |
+| `issue_comment` | Deliver `/factory approve` and `/factory reject`. Edited comments are not a trigger. | #7 |
+| `issues` | Deliver the `factory` label that starts a run, after the sender is checked. | #1, #13 |
+<!-- events:end -->
 
 ## Repository config
 
@@ -200,12 +216,12 @@ Commands outside `allowed_commands` are refused before the sandbox starts.
 | `SQLX_OFFLINE` | build |  | `true` compiles `query!` from the committed `.sqlx` data and does not open a database. |
 | `GITHUB_APP_HOST` | app | `127.0.0.1` | Listen host |
 | `GITHUB_APP_PORT` | app | `3000` | Listen port |
-| `GITHUB_WEBHOOK_SECRET` | app | required | Verifies `X-Hub-Signature-256` |
+| `GITHUB_WEBHOOK_SECRET` | app | required | Verifies `X-Hub-Signature-256`. `npm run setup` replaces the local placeholder. |
 | `FACTORY_API_URL` | app | `http://127.0.0.1:8080` | Core origin |
 | `FACTORY_DRY_RUN` | app | `true` when app id or key is missing | Print the comment instead of posting it |
-| `GITHUB_APP_ID` | app | empty | Required when dry-run is false |
+| `GITHUB_APP_ID` | app | empty | App id written by `npm run setup`. Required when dry-run is false. |
 | `GITHUB_APP_PRIVATE_KEY_PATH` | app | empty | PEM file. Relative paths use the app working directory, `apps/github-app`. |
-| `GITHUB_APP_PRIVATE_KEY` | app | empty | Inline PEM. Used instead of the path when set. |
+| `GITHUB_APP_PRIVATE_KEY` | app | empty | Inline PEM written by `npm run setup`. Used instead of the path when set. |
 
 `/health` on the core stays open when the token is set. `/v1/runs` returns `401` without `Authorization: Bearer <token>`.
 

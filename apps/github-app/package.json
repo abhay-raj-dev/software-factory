@@ -12,6 +12,7 @@
     "dev": "node --env-file-if-exists=../../.env --import tsx src/index.ts",
     "start": "node --env-file-if-exists=../../.env dist/index.js",
     "demo": "node --env-file-if-exists=../../.env --import tsx scripts/demo-webhook.ts",
+    "setup": "node --import tsx scripts/setup.ts",
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
