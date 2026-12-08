@@ -1,0 +1,13 @@
+/target
+**/*.rs.bk
+
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
+.env
+*.pem
+
+.DS_Store
+*.log
