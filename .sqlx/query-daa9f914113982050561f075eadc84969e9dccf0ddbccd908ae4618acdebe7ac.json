@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            delete from webhook_deliveries\n            where delivery_id = $1\n              and outcome = 'pending'\n              and run_id is null\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "daa9f914113982050561f075eadc84969e9dccf0ddbccd908ae4618acdebe7ac"
+}

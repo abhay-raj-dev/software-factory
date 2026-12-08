@@ -1,0 +1,232 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        select\n            r.id,\n            r.repository,\n            r.issue_number,\n            r.issue_title,\n            r.issue_body,\n            r.issue_labels,\n            r.issue_html_url,\n            r.stage,\n            r.plan,\n            r.plan_hash,\n            r.rejection_reason,\n            r.provider,\n            r.pr_url,\n            r.transitions,\n            r.version,\n            r.created_at,\n            r.updated_at,\n            d.delivery_id as \"delivery_id?\"\n        from runs r\n        left join webhook_deliveries d on d.run_id = r.id\n        where r.id = $1\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "repository",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "repository"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "issue_number",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "issue_number"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "issue_title",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "issue_title"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "issue_body",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "issue_body"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "issue_labels",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "issue_labels"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "issue_html_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "issue_html_url"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "stage",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "stage"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "plan",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "plan"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "plan_hash",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "plan_hash"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "rejection_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "rejection_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "provider",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "provider"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "pr_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "pr_url"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "transitions",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "transitions"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "created_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "updated_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "updated_at"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "delivery_id?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "delivery_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4c576785e47bc0482e70820eadff7131bebaad3da035f2991c3e754c8d5944ec"
+}

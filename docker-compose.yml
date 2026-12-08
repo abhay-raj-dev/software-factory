@@ -1,0 +1,22 @@
+# Local Postgres for the factory. This is the database half of the v1
+# single-host deploy. The application process is still `cargo run`; a full
+# application service belongs with the deploy work.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: factory
+      POSTGRES_PASSWORD: factory
+      POSTGRES_DB: factory
+    ports:
+      - "5432:5432"
+    volumes:
+      - factory-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U factory -d factory"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  factory-postgres:

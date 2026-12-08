@@ -5,10 +5,12 @@
 //! for a plan. It does not run tools. [`Orchestrator::run_tool`] is the seam
 //! the implement stage will use, and it is not mounted on the HTTP API.
 
+use std::time::Duration;
+
 use crate::domain::{IssueIntake, Plan, RejectionReason, WorkflowRun};
 use crate::llm::{CompletionPurpose, CompletionRequest, LlmError, LlmProvider};
 use crate::sandbox::{Sandbox, SandboxError, ToolOutput, ToolRequest};
-use crate::store::MemoryStore;
+use crate::store::{DeliveryReservation, MemoryStore, RunStore, StoreError};
 use crate::workflow::{DEFAULT_TRIGGER_LABEL, Event, Stage, TransitionError};
 
 /// Steps attached to every scaffold plan.
@@ -22,6 +24,17 @@ pub const SCAFFOLD_PLAN_STEPS: &[&str] = &[
     "Run the project test suite inside the sandbox.",
     "Open a pull request that references the issue.",
 ];
+
+/// Webhook name recorded for a run opened from `POST /v1/runs`.
+///
+/// Comment commands will pass their own event into [`RunStore::reserve_delivery`].
+const ISSUE_DELIVERY_EVENT: &str = "issues";
+
+/// How long a caller waits for the owner of a delivery to store the run.
+const DELIVERY_WAIT: Duration = Duration::from_secs(30);
+
+/// Pause between polls while another caller owns a delivery.
+const DELIVERY_POLL: Duration = Duration::from_millis(20);
 
 /// Knobs for one factory process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,16 +74,16 @@ pub struct OpenedRun {
 
 /// The workflow engine.
 ///
-/// `L` writes plan prose. `S` will run tools. Both are owned here so the
-/// server wires them once and handlers stay free of globals.
-pub struct Orchestrator<L, S> {
+/// `L` writes plan prose. `S` will run tools. `R` stores runs. All three are
+/// owned here so the server wires them once and handlers stay free of globals.
+pub struct Orchestrator<L, S, R> {
     llm: L,
     sandbox: S,
-    store: MemoryStore,
+    store: R,
     config: FactoryConfig,
 }
 
-impl<L, S> Orchestrator<L, S>
+impl<L, S> Orchestrator<L, S, MemoryStore>
 where
     L: LlmProvider,
     S: Sandbox,
@@ -78,10 +91,23 @@ where
     /// Build an engine with an empty in-memory store.
     #[must_use]
     pub fn new(llm: L, sandbox: S, config: FactoryConfig) -> Self {
+        Self::with_store(llm, sandbox, config, MemoryStore::default())
+    }
+}
+
+impl<L, S, R> Orchestrator<L, S, R>
+where
+    L: LlmProvider,
+    S: Sandbox,
+    R: RunStore,
+{
+    /// Build an engine on `store`.
+    #[must_use]
+    pub fn with_store(llm: L, sandbox: S, config: FactoryConfig, store: R) -> Self {
         Self {
             llm,
             sandbox,
-            store: MemoryStore::default(),
+            store,
             config,
         }
     }
@@ -99,42 +125,97 @@ where
     }
 
     /// How many runs are stored.
-    #[must_use]
-    pub fn run_count(&self) -> usize {
-        self.store.len()
+    ///
+    /// # Errors
+    ///
+    /// Returns the store error when the run list cannot be read.
+    pub async fn run_count(&self) -> Result<usize, OrchestratorError> {
+        Ok(self.store.list().await?.len())
     }
 
     /// Fetch a stored run.
-    #[must_use]
-    pub fn get(&self, id: uuid::Uuid) -> Option<WorkflowRun> {
-        self.store.get(id)
+    ///
+    /// # Errors
+    ///
+    /// Returns the store error when the run cannot be read. A missing id is
+    /// `Ok(None)`.
+    pub async fn get(&self, id: uuid::Uuid) -> Result<Option<WorkflowRun>, OrchestratorError> {
+        Ok(self.store.get(id).await?)
     }
 
     /// Triage an issue and, when it carries the trigger label, plan it.
     ///
     /// A repeated `delivery_id` returns the stored run and does not call the
-    /// model again. The model is not called for a rejected issue.
+    /// model again. The claim is taken before the model call, so overlapping
+    /// requests share one plan. The model is not called for a rejected issue.
+    /// A provider failure stores nothing and releases the claim.
     ///
     /// # Errors
     ///
     /// Returns [`OrchestratorError::Transition`] if the machine refuses an
-    /// event the policy applies, or [`OrchestratorError::Llm`] if the
-    /// provider fails. A provider failure stores nothing.
+    /// event the policy applies, [`OrchestratorError::Llm`] if the provider
+    /// fails, or [`OrchestratorError::Store`] if the run cannot be saved.
+    /// [`OrchestratorError::DeliveryBusy`] means another caller held the
+    /// delivery without storing a run before the wait elapsed.
     pub async fn open_issue(&self, issue: IssueIntake) -> Result<OpenedRun, OrchestratorError> {
-        if let Some(delivery_id) = issue.delivery_id.as_deref() {
-            if let Some(existing) = self.store.get_by_delivery(delivery_id) {
-                tracing::info!(
-                    run_id = %existing.id,
-                    delivery_id,
-                    "returning existing run for delivery"
-                );
-                return Ok(OpenedRun {
-                    run: existing,
-                    created: false,
-                });
-            }
+        let delivery_id = issue.delivery_id.clone();
+        if let Some(delivery_id) = delivery_id.as_deref()
+            && let Some(existing) = self.wait_for_delivery(delivery_id).await?
+        {
+            tracing::info!(
+                run_id = %existing.id,
+                delivery_id,
+                "returning existing run for delivery"
+            );
+            return Ok(OpenedRun {
+                run: existing,
+                created: false,
+            });
         }
 
+        let run = match self.plan_new_run(issue).await {
+            Ok(run) => run,
+            Err(error) => {
+                self.release_claim(delivery_id.as_deref()).await;
+                return Err(error);
+            }
+        };
+
+        match self.store.create_run(&run).await {
+            Ok(()) => {
+                let stored = self.reload(run.id).await?;
+                Ok(OpenedRun {
+                    run: stored,
+                    created: true,
+                })
+            }
+            Err(StoreError::DeliveryTaken { run_id, .. }) => {
+                let existing = self.reload(run_id).await?;
+                Ok(OpenedRun {
+                    run: existing,
+                    created: false,
+                })
+            }
+            Err(error) => {
+                self.release_claim(delivery_id.as_deref()).await;
+                Err(error.into())
+            }
+        }
+    }
+
+    /// Delegate one tool command to the sandbox.
+    ///
+    /// The HTTP API does not call this. It exists so the implement stage has
+    /// a typed seam and so tests can prove the default sandbox refuses work.
+    ///
+    /// # Errors
+    ///
+    /// Returns the sandbox error unchanged.
+    pub async fn run_tool(&self, request: ToolRequest) -> Result<ToolOutput, SandboxError> {
+        self.sandbox.run(request).await
+    }
+
+    async fn plan_new_run(&self, issue: IssueIntake) -> Result<WorkflowRun, OrchestratorError> {
         let mut run = WorkflowRun::open(issue);
         run.apply(Event::Receive)?;
 
@@ -142,8 +223,7 @@ where
             run.apply(Event::Reject)?;
             run.rejection_reason = Some(RejectionReason::MissingTriggerLabel);
             tracing::info!(run_id = %run.id, "rejected issue without trigger label");
-            self.store.insert(run.clone());
-            return Ok(OpenedRun { run, created: true });
+            return Ok(run);
         }
 
         run.apply(Event::Accept)?;
@@ -157,21 +237,49 @@ where
             model: completion.model,
         };
         tracing::info!(run_id = %run.id, model = %plan.model, stage = %Stage::Plan, "planned issue");
+        run.plan_hash = Some(plan.content_hash());
         run.plan = Some(plan);
-        self.store.insert(run.clone());
-        Ok(OpenedRun { run, created: true })
+        Ok(run)
     }
 
-    /// Delegate one tool command to the sandbox.
-    ///
-    /// The HTTP API does not call this. It exists so the implement stage has
-    /// a typed seam and so tests can prove the default sandbox refuses work.
-    ///
-    /// # Errors
-    ///
-    /// Returns the sandbox error unchanged.
-    pub async fn run_tool(&self, request: ToolRequest) -> Result<ToolOutput, SandboxError> {
-        self.sandbox.run(request).await
+    /// `Ok(None)` means this caller now owns the delivery.
+    async fn wait_for_delivery(
+        &self,
+        delivery_id: &str,
+    ) -> Result<Option<WorkflowRun>, OrchestratorError> {
+        let started = std::time::Instant::now();
+        loop {
+            match self
+                .store
+                .reserve_delivery(delivery_id, ISSUE_DELIVERY_EVENT)
+                .await?
+            {
+                DeliveryReservation::Reserved => return Ok(None),
+                DeliveryReservation::Existing(run) => return Ok(Some(*run)),
+                DeliveryReservation::InProgress => {
+                    if started.elapsed() >= DELIVERY_WAIT {
+                        return Err(OrchestratorError::DeliveryBusy(delivery_id.to_owned()));
+                    }
+                    tokio::time::sleep(DELIVERY_POLL).await;
+                }
+            }
+        }
+    }
+
+    async fn release_claim(&self, delivery_id: Option<&str>) {
+        let Some(delivery_id) = delivery_id else {
+            return;
+        };
+        if let Err(error) = self.store.release_delivery(delivery_id).await {
+            tracing::error!(%error, delivery_id, "failed to release webhook delivery");
+        }
+    }
+
+    async fn reload(&self, id: uuid::Uuid) -> Result<WorkflowRun, OrchestratorError> {
+        match self.store.get(id).await? {
+            Some(run) => Ok(run),
+            None => Err(StoreError::NotFound { id }.into()),
+        }
     }
 
     fn has_trigger(&self, run: &WorkflowRun) -> bool {
@@ -215,10 +323,17 @@ pub enum OrchestratorError {
     /// The language-model provider failed.
     #[error(transparent)]
     Llm(#[from] LlmError),
+    /// The run store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// Another caller held the delivery and did not store a run in time.
+    #[error("timed out waiting for delivery {0}")]
+    DeliveryBusy(String),
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
@@ -237,17 +352,21 @@ mod tests {
         }
     }
 
-    fn engine() -> Orchestrator<StubLlm, DisabledSandbox> {
+    fn engine() -> Orchestrator<StubLlm, DisabledSandbox, MemoryStore> {
         Orchestrator::new(StubLlm::new(), DisabledSandbox, FactoryConfig::default())
     }
 
     struct CountingLlm {
         calls: AtomicUsize,
         fail: bool,
+        yield_before_count: bool,
     }
 
     impl LlmProvider for CountingLlm {
         async fn complete(&self, request: &CompletionRequest) -> Result<Completion, LlmError> {
+            if self.yield_before_count {
+                tokio::task::yield_now().await;
+            }
             self.calls.fetch_add(1, Ordering::SeqCst);
             if self.fail {
                 return Err(LlmError::new("model unavailable"));
@@ -276,6 +395,7 @@ mod tests {
         let run = opened.run;
         assert_eq!(run.stage, Stage::Plan);
         assert!(run.rejection_reason.is_none());
+        assert!(run.plan_hash.is_some());
         let plan = run.plan.as_ref().expect("plan");
         assert_eq!(plan.model, STUB_MODEL);
         assert!(plan.summary.contains("Add a health endpoint"));
@@ -297,9 +417,13 @@ mod tests {
                 (Stage::Triage, Event::Accept, Stage::Plan),
             ]
         );
-        let stored = orchestrator.get(run.id).expect("stored");
+        let stored = orchestrator
+            .get(run.id)
+            .await
+            .expect("get")
+            .expect("stored");
         assert_eq!(stored, run);
-        assert_eq!(orchestrator.run_count(), 1);
+        assert_eq!(orchestrator.run_count().await.expect("count"), 1);
         assert_eq!(orchestrator.sandbox_name(), "disabled");
     }
 
@@ -308,6 +432,7 @@ mod tests {
         let llm = CountingLlm {
             calls: AtomicUsize::new(0),
             fail: false,
+            yield_before_count: false,
         };
         let orchestrator = Orchestrator::new(llm, DisabledSandbox, FactoryConfig::new("factory"));
         let opened = orchestrator
@@ -329,6 +454,7 @@ mod tests {
         let llm = CountingLlm {
             calls: AtomicUsize::new(0),
             fail: false,
+            yield_before_count: false,
         };
         let orchestrator = Orchestrator::new(llm, DisabledSandbox, FactoryConfig::default());
         let first = orchestrator
@@ -343,7 +469,48 @@ mod tests {
         assert!(!second.created);
         assert_eq!(first.run.id, second.run.id);
         assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(orchestrator.run_count(), 1);
+        assert_eq!(orchestrator.run_count().await.expect("count"), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn concurrent_deliveries_plan_once() {
+        let llm = CountingLlm {
+            calls: AtomicUsize::new(0),
+            fail: false,
+            yield_before_count: true,
+        };
+        let orchestrator = Arc::new(Orchestrator::new(
+            llm,
+            DisabledSandbox,
+            FactoryConfig::default(),
+        ));
+        let mut tasks = Vec::with_capacity(50);
+        for _ in 0..50 {
+            let orchestrator = Arc::clone(&orchestrator);
+            tasks.push(tokio::spawn(async move {
+                orchestrator
+                    .open_issue(issue(&["factory"], Some("same")))
+                    .await
+                    .expect("open")
+            }));
+        }
+        let mut created = 0;
+        let mut replayed = 0;
+        let mut id = None;
+        for task in tasks {
+            let opened = task.await.expect("join");
+            let seen = *id.get_or_insert(opened.run.id);
+            assert_eq!(opened.run.id, seen);
+            if opened.created {
+                created += 1;
+            } else {
+                replayed += 1;
+            }
+        }
+        assert_eq!(created, 1);
+        assert_eq!(replayed, 49);
+        assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(orchestrator.run_count().await.expect("count"), 1);
     }
 
     #[tokio::test]
@@ -358,7 +525,7 @@ mod tests {
             .await
             .expect("b");
         assert_ne!(first.run.id, second.run.id);
-        assert_eq!(orchestrator.run_count(), 2);
+        assert_eq!(orchestrator.run_count().await.expect("count"), 2);
     }
 
     #[tokio::test]
@@ -366,6 +533,7 @@ mod tests {
         let llm = CountingLlm {
             calls: AtomicUsize::new(0),
             fail: true,
+            yield_before_count: false,
         };
         let orchestrator = Orchestrator::new(llm, DisabledSandbox, FactoryConfig::default());
         let error = orchestrator
@@ -373,7 +541,7 @@ mod tests {
             .await
             .expect_err("provider fails");
         assert_eq!(error.to_string(), "model unavailable");
-        assert_eq!(orchestrator.run_count(), 0);
+        assert_eq!(orchestrator.run_count().await.expect("count"), 0);
         let replay = orchestrator
             .open_issue(issue(&["factory"], Some("boom")))
             .await

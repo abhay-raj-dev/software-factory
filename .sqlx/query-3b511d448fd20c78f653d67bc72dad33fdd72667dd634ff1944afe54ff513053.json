@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        insert into webhook_deliveries (\n            delivery_id,\n            event,\n            received_at,\n            run_id,\n            outcome,\n            actor_login,\n            permission_result,\n            plan_hash,\n            approval_comment_url,\n            token_expires_at\n        ) values ($1, 'issues', $2, $3, $4, null, null, $5, null, null)\n        on conflict (delivery_id) do update\n        set\n            run_id = excluded.run_id,\n            outcome = excluded.outcome,\n            plan_hash = excluded.plan_hash\n        where webhook_deliveries.outcome = 'pending'\n          and webhook_deliveries.run_id is null\n        returning delivery_id\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "delivery_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "delivery_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "3b511d448fd20c78f653d67bc72dad33fdd72667dd634ff1944afe54ff513053"
+}

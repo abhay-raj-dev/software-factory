@@ -45,9 +45,11 @@ secret="smoke-webhook-secret"
 token="smoke-token"
 
 echo "building factory-server"
-cargo build -p factory-server --manifest-path "${root}/Cargo.toml"
+# Offline mode keeps this build off the database. The smoke server uses memory.
+SQLX_OFFLINE=true cargo build -p factory-server --manifest-path "${root}/Cargo.toml"
 
 FACTORY_BIND="127.0.0.1:${core_port}" \
+FACTORY_STORE="memory" \
 FACTORY_TRIGGER_LABEL="factory" \
 FACTORY_API_TOKEN="${token}" \
   "${root}/target/debug/factory-server" >"${tmp}/server.log" 2>&1 &

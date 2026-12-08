@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "select run_id from webhook_deliveries where delivery_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "run_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "run_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "665ab5f644a18c5ee01acff400470e472335663193a934a451d54f93bed8be2b"
+}
