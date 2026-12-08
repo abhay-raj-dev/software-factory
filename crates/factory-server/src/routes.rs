@@ -20,6 +20,29 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::error::ApiError;
 
+/// Where the binary stores runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoreMode {
+    /// Process memory. A restart drops every run.
+    Memory,
+    /// Postgres at [`ServerConfig::database_url`].
+    Postgres,
+}
+
+/// Why [`ServerConfig::from_env`] refused to start.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+    /// Neither `DATABASE_URL` nor `FACTORY_STORE=memory` was set.
+    #[error("set DATABASE_URL, or set FACTORY_STORE=memory to keep runs in memory")]
+    DatabaseRequired,
+    /// `FACTORY_STORE=postgres` without `DATABASE_URL`.
+    #[error("DATABASE_URL is required when FACTORY_STORE=postgres")]
+    DatabaseUrlRequired,
+    /// `FACTORY_STORE` was not `memory` or `postgres`.
+    #[error("FACTORY_STORE must be memory or postgres")]
+    UnknownStore,
+}
+
 /// Configuration shared by the binary and [`crate::build_app`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerConfig {
@@ -29,19 +52,29 @@ pub struct ServerConfig {
     pub trigger_label: String,
     /// Bearer token for `/v1/*`. `None` or empty leaves those routes open.
     pub api_token: Option<String>,
+    /// Chosen by `FACTORY_STORE` and `DATABASE_URL`. [`crate::build_app`] ignores it.
+    pub store: StoreMode,
+    /// Postgres URL when [`Self::store`] is [`StoreMode::Postgres`].
+    pub database_url: Option<String>,
+    /// Apply sqlx migrations during startup. Ignored for the memory store.
+    pub migrate_on_start: bool,
 }
 
 impl ServerConfig {
-    /// Read `FACTORY_BIND`, `FACTORY_TRIGGER_LABEL`, and `FACTORY_API_TOKEN`.
+    /// Read the factory environment.
     ///
     /// Missing bind defaults to `127.0.0.1:8080`. An empty token means the
-    /// API is open, which is the local-development default.
-    #[must_use]
-    pub fn from_env() -> Self {
+    /// API is open, which is the local-development default. The process
+    /// refuses to start without `DATABASE_URL` unless `FACTORY_STORE=memory`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConfigError`] when the store configuration is incomplete.
+    pub fn from_env() -> Result<Self, ConfigError> {
         Self::from_lookup(|key| std::env::var(key).ok())
     }
 
-    fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Self {
+    fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let bind = lookup("FACTORY_BIND").unwrap_or_default();
         let bind = bind.trim();
         let bind = if bind.is_empty() {
@@ -52,11 +85,35 @@ impl ServerConfig {
         let trigger_label =
             FactoryConfig::new(lookup("FACTORY_TRIGGER_LABEL").unwrap_or_default()).trigger_label;
         let api_token = lookup("FACTORY_API_TOKEN").filter(|token| !token.is_empty());
-        Self {
+        let database_url = lookup("DATABASE_URL")
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty());
+        let migrate_on_start = matches!(
+            lookup("FACTORY_MIGRATE_ON_START")
+                .as_deref()
+                .map(str::trim)
+                .map(str::to_ascii_lowercase)
+                .as_deref(),
+            Some("1" | "true" | "yes")
+        );
+        let mode = lookup("FACTORY_STORE").unwrap_or_default();
+        let mode = mode.trim().to_ascii_lowercase();
+        let store = match mode.as_str() {
+            "memory" => StoreMode::Memory,
+            "postgres" if database_url.is_none() => return Err(ConfigError::DatabaseUrlRequired),
+            "postgres" => StoreMode::Postgres,
+            "" if database_url.is_none() => return Err(ConfigError::DatabaseRequired),
+            "" => StoreMode::Postgres,
+            _ => return Err(ConfigError::UnknownStore),
+        };
+        Ok(Self {
             bind,
             trigger_label,
             api_token,
-        }
+            store,
+            database_url,
+            migrate_on_start,
+        })
     }
 }
 
@@ -206,9 +263,13 @@ async fn get_run(State(state): State<AppState>, headers: HeaderMap, RunId(id): R
     if let Err(error) = authorize(&headers, state.api_token.as_deref()) {
         return error.into_response();
     }
-    match state.orchestrator.get(id) {
-        Some(run) => (StatusCode::OK, Json(RunResponse::from(run))).into_response(),
-        None => ApiError::NotFound.into_response(),
+    match state.orchestrator.get(id).await {
+        Ok(Some(run)) => (StatusCode::OK, Json(RunResponse::from(run))).into_response(),
+        Ok(None) => ApiError::NotFound.into_response(),
+        Err(error) => {
+            tracing::error!(%error, %id, "failed to read run");
+            ApiError::Internal.into_response()
+        }
     }
 }
 
@@ -314,33 +375,71 @@ fn valid_repository(repository: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn lookup(pairs: &[(&str, &str)]) -> ServerConfig {
+        ServerConfig::from_lookup(|key| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| (*value).to_owned())
+        })
+        .expect("config")
+    }
+
     #[test]
     fn lookup_trims_the_label_and_ignores_an_empty_token() {
-        let config = ServerConfig::from_lookup(|key| match key {
-            "FACTORY_BIND" => Some(" 0.0.0.0:9090 ".to_owned()),
-            "FACTORY_TRIGGER_LABEL" => Some("  beta ".to_owned()),
-            "FACTORY_API_TOKEN" => Some(String::new()),
-            _ => None,
-        });
+        let config = lookup(&[
+            ("FACTORY_BIND", " 0.0.0.0:9090 "),
+            ("FACTORY_TRIGGER_LABEL", "  beta "),
+            ("FACTORY_API_TOKEN", ""),
+            ("FACTORY_STORE", "memory"),
+        ]);
         assert_eq!(config.bind, "0.0.0.0:9090");
         assert_eq!(config.trigger_label, "beta");
         assert_eq!(config.api_token, None);
+        assert_eq!(config.store, StoreMode::Memory);
+        assert!(!config.migrate_on_start);
     }
 
     #[test]
-    fn missing_values_use_local_defaults() {
-        let config = ServerConfig::from_lookup(|_| None);
+    fn memory_does_not_require_a_database_url() {
+        let config = lookup(&[("FACTORY_STORE", " Memory ")]);
+        assert_eq!(config.store, StoreMode::Memory);
+        assert_eq!(config.database_url, None);
         assert_eq!(config.bind, "127.0.0.1:8080");
         assert_eq!(config.trigger_label, "factory");
-        assert_eq!(config.api_token, None);
     }
 
     #[test]
-    fn a_token_is_kept_when_it_is_set() {
-        let config = ServerConfig::from_lookup(|key| match key {
-            "FACTORY_API_TOKEN" => Some("top-secret".to_owned()),
-            _ => None,
-        });
+    fn a_database_url_selects_postgres_and_migration_is_opt_in() {
+        let config = lookup(&[
+            ("DATABASE_URL", " postgres://factory@localhost/factory "),
+            ("FACTORY_MIGRATE_ON_START", " TRUE "),
+            ("FACTORY_API_TOKEN", "top-secret"),
+        ]);
+        assert_eq!(config.store, StoreMode::Postgres);
+        assert_eq!(
+            config.database_url.as_deref(),
+            Some("postgres://factory@localhost/factory")
+        );
+        assert!(config.migrate_on_start);
         assert_eq!(config.api_token.as_deref(), Some("top-secret"));
+    }
+
+    #[test]
+    fn starting_without_a_store_is_refused() {
+        let error = ServerConfig::from_lookup(|_| None).expect_err("refused");
+        assert_eq!(error, ConfigError::DatabaseRequired);
+        let error = ServerConfig::from_lookup(|key| match key {
+            "FACTORY_STORE" => Some("postgres".to_owned()),
+            _ => None,
+        })
+        .expect_err("refused");
+        assert_eq!(error, ConfigError::DatabaseUrlRequired);
+        let error = ServerConfig::from_lookup(|key| match key {
+            "FACTORY_STORE" => Some("sqlite".to_owned()),
+            _ => None,
+        })
+        .expect_err("refused");
+        assert_eq!(error, ConfigError::UnknownStore);
     }
 }

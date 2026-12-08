@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            insert into webhook_deliveries (\n                delivery_id,\n                event,\n                received_at,\n                run_id,\n                outcome,\n                actor_login,\n                permission_result,\n                plan_hash,\n                approval_comment_url,\n                token_expires_at\n            ) values ($1, $2, $3, null, 'pending', null, null, null, null, null)\n            on conflict (delivery_id) do nothing\n            returning delivery_id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "delivery_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "webhook_deliveries",
+            "name": "delivery_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5dbe8fc7d721ce87d6152722ebe85a4a7288a6b7e6c961f38d918663a917c73a"
+}

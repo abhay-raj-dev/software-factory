@@ -21,6 +21,7 @@ flowchart LR
   GH -->|issues.labeled webhook| APP
   APP -->|POST /v1/runs| API
   API --> CORE
+  CORE --> STORE[(RunStore)]
   CORE --> LLM
   CORE -.-> BOX
   API -->|plan JSON| APP
@@ -66,11 +67,13 @@ stateDiagram-v2
 ### Layout
 
 ```
-crates/factory-core     Workflow engine: stages, runs, LlmProvider, Sandbox
-crates/factory-server   HTTP API. In-memory runs. No tool endpoint.
-apps/github-app         GitHub App. Verifies webhooks and posts the plan comment.
-fixtures/               Sample POST /v1/runs body
-scripts/smoke.sh        Both processes, one signed webhook
+crates/factory-core       Workflow engine: stages, runs, LlmProvider, Sandbox, RunStore
+crates/factory-store-pg   Postgres RunStore and sqlx migrations
+crates/factory-server     HTTP API. No tool endpoint.
+apps/github-app           GitHub App. Verifies webhooks and posts the plan comment.
+fixtures/                 Sample POST /v1/runs body
+scripts/smoke.sh          Both processes, one signed webhook
+docker-compose.yml        Local Postgres
 ```
 
 `LlmProvider` is the model port. The server wires `StubLlm`, which writes a deterministic summary and records the model id `stub-planner-v0`. The four plan steps are fixed until a provider returns structured output.
@@ -79,11 +82,11 @@ scripts/smoke.sh        Both processes, one signed webhook
 
 Webhooks are verified with `@octokit/webhooks`. Comments use `@octokit/rest` with GitHub App installation auth from `@octokit/auth-app`. The decision of what to do with a label lives in `handleLabeledIssue`, which the tests call directly.
 
-Runs live in process memory. A repeated webhook delivery id returns the same run and does not call the stub model again. A restart forgets every run.
+A repeated webhook delivery id returns the same run and does not call the stub model again. The claim is taken before the model call, so two overlapping requests with the same id share one plan. `FACTORY_STORE=memory` keeps that state in the process and drops it on exit. `FACTORY_STORE=postgres` (or an unset store with `DATABASE_URL`) writes runs and webhook deliveries to Postgres. The delivery primary key plus `INSERT ... ON CONFLICT DO NOTHING` makes the claim atomic. Stage changes use `UPDATE ... WHERE id = $1 AND version = $2`, and a stale version is rejected.
 
 ## Local development
 
-Install Rust stable (1.85 or newer; `rustup` will read `rust-toolchain.toml`) and Node.js 22 or newer.
+Install Rust stable (1.94 or newer; `rustup` will read `rust-toolchain.toml`) and Node.js 22 or newer. `sqlx` 0.9 requires 1.94.
 
 ```bash
 git clone https://github.com/abhay-raj-dev/software-factory.git
@@ -99,7 +102,15 @@ From the repository root:
 cargo run -p factory-server
 ```
 
-The server listens on `127.0.0.1:8080`. It loads `.env` from the current directory when that file exists. An empty `FACTORY_API_TOKEN` leaves the API open and logs a warning. That is the local default.
+The server listens on `127.0.0.1:8080`. It loads `.env` from the current directory when that file exists. An empty `FACTORY_API_TOKEN` leaves the API open and logs a warning. That is the local default. The example `.env` sets `FACTORY_STORE=memory`, so a copied file starts without Postgres and logs that runs will be discarded on exit.
+
+To keep runs across a restart:
+
+```bash
+docker compose up -d
+```
+
+Then set `FACTORY_STORE=postgres`, `DATABASE_URL=postgres://factory:factory@127.0.0.1:5432/factory`, and `FACTORY_MIGRATE_ON_START=true`. The compose password is a local default. Migrations run at startup only when that flag is on. The JSON for `POST /v1/runs` and `GET /v1/runs/{id}` is unchanged.
 
 ```bash
 curl -s http://127.0.0.1:8080/health
@@ -174,7 +185,11 @@ The app verifies the signature, `POST`s the issue to the core, and comments with
 | `FACTORY_BIND` | server | `127.0.0.1:8080` | Listen address |
 | `FACTORY_TRIGGER_LABEL` | both | `factory` | Label that triage accepts |
 | `FACTORY_API_TOKEN` | both | empty | Bearer token for `/v1/*`. Empty means open, for localhost only. |
+| `FACTORY_STORE` | server |  | `memory` or `postgres`. Unset uses Postgres when `DATABASE_URL` is set, and refuses to start otherwise. |
+| `DATABASE_URL` | server |  | Postgres URL. Required unless `FACTORY_STORE=memory`. |
+| `FACTORY_MIGRATE_ON_START` | server | off | `true`, `1`, or `yes` applies sqlx migrations before serving. |
 | `RUST_LOG` | server | `info` | Tracing filter |
+| `SQLX_OFFLINE` | build |  | `true` compiles `query!` from the committed `.sqlx` data and does not open a database. |
 | `GITHUB_APP_HOST` | app | `127.0.0.1` | Listen host |
 | `GITHUB_APP_PORT` | app | `3000` | Listen port |
 | `GITHUB_WEBHOOK_SECRET` | app | required | Verifies `X-Hub-Signature-256` |
@@ -253,13 +268,31 @@ make smoke
 
 `make ci` is what GitHub Actions runs, split into a Rust job and a GitHub App job. A third job runs `scripts/smoke.sh`.
 
-- Rust: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
+- Rust: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, then `cargo sqlx prepare --check --workspace` against Postgres
 - GitHub App: `npm run lint`, `npm run typecheck`, `npm test` (ESLint, `tsc`, Vitest)
+
+`cargo test` includes the Postgres store. Start the database and export the URL first:
+
+```bash
+docker compose up -d
+export DATABASE_URL=postgres://factory:factory@127.0.0.1:5432/factory
+export SQLX_OFFLINE=true
+cargo test --workspace
+```
+
+`SQLX_OFFLINE=true` uses the committed `.sqlx` metadata. Regenerating it needs a migrated database and `SQLX_OFFLINE` unset:
+
+```bash
+cargo sqlx migrate run --source crates/factory-store-pg/migrations
+cargo sqlx prepare --workspace
+```
+
+`make smoke` sets `FACTORY_STORE=memory` and does not need Postgres.
 
 ## Roadmap
 
 1. **Scaffold.** This tree. State machine, stub plan, webhook, comment, CI.
-2. **Persistence.** A durable run store, and single-flight handling when two deliveries with the same id overlap.
+2. **Persistence.** Runs and webhook deliveries are stored in Postgres. A delivery id is claimed once, and a stale run version does not overwrite. The event timeline is still on the run; `run_events` is a later step.
 3. **Model providers.** OpenAI-compatible and Anthropic clients behind `LlmProvider`, with the plan steps coming back as structured output.
 4. **Plan approval.** A comment command such as `/factory approve` applies `approve_plan` and moves the run to `Implement`.
 5. **Sandbox.** Run git, formatters, and tests in a worktree inside a container or a Dagger pipeline. The factory host stays off limits, and the HTTP API still has no tool route.

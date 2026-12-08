@@ -4,7 +4,7 @@ Thanks for looking at the factory. The scaffold is small on purpose: a workflow 
 
 ## Prerequisites
 
-- Rust stable, 1.85 or newer (`rustup` installs the toolchain in `rust-toolchain.toml`, including rustfmt and clippy)
+- Rust stable, 1.94 or newer (`rustup` installs the toolchain in `rust-toolchain.toml`, including rustfmt and clippy). `sqlx` 0.9 sets this floor.
 - Node.js 22 or newer
 
 ## Setup
@@ -16,7 +16,7 @@ npm --prefix apps/github-app ci
 npm --prefix apps/github-app test
 ```
 
-`make ci` runs formatting, clippy, the TypeScript lint and typecheck, and both test suites. `make smoke` starts both processes and sends a signed webhook.
+`make ci` runs formatting, clippy, the TypeScript lint and typecheck, and both test suites. The Rust tests need Postgres (`docker compose up -d` and `DATABASE_URL=postgres://factory:factory@127.0.0.1:5432/factory`). `make smoke` starts both processes with `FACTORY_STORE=memory` and sends a signed webhook.
 
 ## What to change where
 
@@ -24,6 +24,7 @@ npm --prefix apps/github-app test
 | --- | --- |
 | Add or change an SDLC stage | `crates/factory-core/src/workflow.rs`. The `transition` match names every stage and event, so a new one will not compile until you decide its edges. Add a unit test in the same file. |
 | Change when an issue is accepted or how a plan is built | `crates/factory-core/src/orchestrator.rs` |
+| Change how runs are stored | `RunStore` in `crates/factory-core/src/store.rs`. The Postgres implementation and migrations are `crates/factory-store-pg`. |
 | Add a model provider | Implement `LlmProvider` in `crates/factory-core/src/llm.rs`. The server constructs `StubLlm` today; swap it in `factory-server` when a real provider exists. |
 | Run tools | Implement `Sandbox`. `DisabledSandbox` is the default and the HTTP API has no tool route. Do not shell out on the factory host. |
 | Change the JSON API | `crates/factory-server` and the parser in `apps/github-app/src/core-client.ts`. Update both tests. |
@@ -35,6 +36,7 @@ npm --prefix apps/github-app test
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo sqlx prepare --check --workspace
 npm --prefix apps/github-app run lint
 npm --prefix apps/github-app run typecheck
 npm --prefix apps/github-app test

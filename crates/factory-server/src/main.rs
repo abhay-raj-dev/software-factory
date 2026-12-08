@@ -9,7 +9,14 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() {
+    if let Err(error) = run().await {
+        eprintln!("factory-server: {error}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let dotenv_result = dotenvy::dotenv();
     init_tracing();
     match dotenv_result {
@@ -18,11 +25,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => tracing::warn!(%error, "could not load .env"),
     }
 
-    let config = factory_server::ServerConfig::from_env();
+    let config = factory_server::ServerConfig::from_env()?;
     tracing::info!(
         bind = %config.bind,
         trigger_label = %config.trigger_label,
         authenticated = config.api_token.is_some(),
+        store = store_name(config.store),
+        migrate_on_start = config.migrate_on_start,
         sandbox = "disabled",
         "factory-server starting"
     );
@@ -30,13 +39,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::warn!("FACTORY_API_TOKEN is unset; /v1/runs is unauthenticated");
     }
 
-    let app = factory_server::build_app(&config);
+    let app = match config.store {
+        factory_server::StoreMode::Memory => {
+            tracing::warn!("FACTORY_STORE=memory; runs are discarded when the process exits");
+            factory_server::build_app(&config)
+        }
+        factory_server::StoreMode::Postgres => {
+            let url = config
+                .database_url
+                .as_deref()
+                .ok_or("DATABASE_URL is required when FACTORY_STORE=postgres")?;
+            let store = factory_store_pg::PgStore::connect(url).await?;
+            if config.migrate_on_start {
+                store.migrate().await?;
+                tracing::info!("postgres migrations are current");
+            } else {
+                tracing::warn!(
+                    "FACTORY_MIGRATE_ON_START is off; the database must already be migrated"
+                );
+            }
+            factory_server::build_app_with_store(&config, store)
+        }
+    };
     let listener = TcpListener::bind(&config.bind).await?;
     tracing::info!(addr = %listener.local_addr()?, "factory-server listening");
     axum::serve(listener, app)
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+fn store_name(store: factory_server::StoreMode) -> &'static str {
+    match store {
+        factory_server::StoreMode::Memory => "memory",
+        factory_server::StoreMode::Postgres => "postgres",
+    }
 }
 
 fn init_tracing() {

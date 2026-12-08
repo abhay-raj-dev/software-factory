@@ -5,10 +5,9 @@
 //! [`WorkflowRun::apply`] records an accepted edge and otherwise leaves the
 //! run unchanged.
 
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use crate::domain::{Transition, WorkflowRun};
+use crate::domain::{self, Transition, WorkflowRun};
 
 /// Label that selects an issue for the factory when none is configured.
 pub const DEFAULT_TRIGGER_LABEL: &str = "factory";
@@ -39,6 +38,9 @@ pub enum Stage {
 
 impl Stage {
     /// Every stage, in lifecycle order.
+    ///
+    /// The Postgres `runs.stage` check lists these names. Adding a stage
+    /// needs a migration as well as an arm in [`transition`].
     #[must_use]
     pub const fn all() -> [Self; 9] {
         [
@@ -67,6 +69,23 @@ impl Stage {
             Self::Done => "done",
             Self::Rejected => "rejected",
             Self::Failed => "failed",
+        }
+    }
+
+    /// Parse [`Self::as_str`]. Unknown values return `None`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "intake" => Some(Self::Intake),
+            "triage" => Some(Self::Triage),
+            "plan" => Some(Self::Plan),
+            "implement" => Some(Self::Implement),
+            "test" => Some(Self::Test),
+            "review" => Some(Self::Review),
+            "done" => Some(Self::Done),
+            "rejected" => Some(Self::Rejected),
+            "failed" => Some(Self::Failed),
+            _ => None,
         }
     }
 
@@ -110,6 +129,23 @@ pub enum Event {
 }
 
 impl Event {
+    /// Every event the machine knows.
+    #[must_use]
+    pub const fn all() -> [Self; 10] {
+        [
+            Self::Receive,
+            Self::Accept,
+            Self::Reject,
+            Self::ApprovePlan,
+            Self::StartTests,
+            Self::TestsPassed,
+            Self::TestsFailed,
+            Self::Approve,
+            Self::RequestChanges,
+            Self::Fail,
+        ]
+    }
+
     /// Wire and log name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -124,6 +160,24 @@ impl Event {
             Self::Approve => "approve",
             Self::RequestChanges => "request_changes",
             Self::Fail => "fail",
+        }
+    }
+
+    /// Parse [`Self::as_str`]. Unknown values return `None`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "receive" => Some(Self::Receive),
+            "accept" => Some(Self::Accept),
+            "reject" => Some(Self::Reject),
+            "approve_plan" => Some(Self::ApprovePlan),
+            "start_tests" => Some(Self::StartTests),
+            "tests_passed" => Some(Self::TestsPassed),
+            "tests_failed" => Some(Self::TestsFailed),
+            "approve" => Some(Self::Approve),
+            "request_changes" => Some(Self::RequestChanges),
+            "fail" => Some(Self::Fail),
+            _ => None,
         }
     }
 }
@@ -251,7 +305,7 @@ impl WorkflowRun {
             from: self.stage,
             to: next,
             event,
-            at: Utc::now(),
+            at: domain::utc_now(),
         });
         self.stage = next;
         Ok(())
@@ -344,12 +398,17 @@ mod tests {
             assert_eq!(json, format!("\"{}\"", stage.as_str()));
             let parsed: Stage = serde_json::from_str(&json).expect("deserialize stage");
             assert_eq!(parsed, stage);
+            assert_eq!(Stage::parse(stage.as_str()), Some(stage));
         }
-        let event = Event::TestsPassed;
-        let json = serde_json::to_string(&event).expect("serialize event");
-        assert_eq!(json, "\"tests_passed\"");
-        let parsed: Event = serde_json::from_str(&json).expect("deserialize event");
-        assert_eq!(parsed, event);
+        for event in Event::all() {
+            let json = serde_json::to_string(&event).expect("serialize event");
+            assert_eq!(json, format!("\"{}\"", event.as_str()));
+            let parsed: Event = serde_json::from_str(&json).expect("deserialize event");
+            assert_eq!(parsed, event);
+            assert_eq!(Event::parse(event.as_str()), Some(event));
+        }
+        assert_eq!(Stage::parse("nope"), None);
+        assert_eq!(Event::parse("nope"), None);
     }
 
     #[test]

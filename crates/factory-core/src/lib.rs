@@ -8,6 +8,9 @@
 //! carries the trigger label moves to [`Stage::Plan`] and receives a
 //! placeholder plan. The HTTP server in `factory-server` is a thin adapter
 //! over that method. The GitHub App does not link this crate; it speaks JSON.
+//!
+//! Runs go through [`RunStore`]. This crate ships [`MemoryStore`]. Postgres
+//! is `factory-store-pg`, so this crate does not depend on `sqlx`.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -19,7 +22,7 @@ mod sandbox;
 mod store;
 mod workflow;
 
-pub use domain::{IssueIntake, Plan, RejectionReason, Transition, WorkflowRun};
+pub use domain::{IssueIntake, Plan, RejectionReason, Transition, WorkflowRun, utc_now};
 pub use llm::{
     Completion, CompletionPurpose, CompletionRequest, LlmError, LlmProvider, STUB_MODEL, StubLlm,
 };
@@ -27,4 +30,5 @@ pub use orchestrator::{
     FactoryConfig, OpenedRun, Orchestrator, OrchestratorError, SCAFFOLD_PLAN_STEPS,
 };
 pub use sandbox::{DisabledSandbox, Sandbox, SandboxError, ToolOutput, ToolRequest};
+pub use store::{DeliveryReservation, MemoryStore, RunStore, StoreError};
 pub use workflow::{DEFAULT_TRIGGER_LABEL, Event, Stage, TransitionError, transition};

@@ -4,38 +4,113 @@
 //! require a bearer token when `FACTORY_API_TOKEN` is set, and accept any
 //! caller when it is empty so local development needs no secret.
 //!
-//! The process stores runs in memory. Nothing in this crate executes tools.
+//! The binary chooses [`factory_core::MemoryStore`] or Postgres from the
+//! environment. [`build_app`] always uses memory so the HTTP tests and the
+//! smoke script can run without a database.
 
 #![forbid(unsafe_code)]
 
 mod error;
 mod routes;
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use axum::Router;
-use factory_core::{DisabledSandbox, FactoryConfig, Orchestrator, StubLlm};
+use factory_core::{
+    DisabledSandbox, FactoryConfig, IssueIntake, LlmProvider, MemoryStore, OpenedRun, Orchestrator,
+    OrchestratorError, RunStore, Sandbox, StubLlm, WorkflowRun,
+};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
+use uuid::Uuid;
 
-pub use routes::ServerConfig;
+pub use routes::{ConfigError, ServerConfig, StoreMode};
 
 /// Largest JSON body accepted by `POST /v1/runs`.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
 
+/// What the HTTP handlers need from the orchestrator.
+///
+/// Erasing the store and the model keeps the router one type. The binary
+/// builds either a memory orchestrator or a Postgres one and both fit here.
+trait Serve: Send + Sync {
+    fn open_issue<'a>(
+        &'a self,
+        issue: IssueIntake,
+    ) -> Pin<Box<dyn Future<Output = Result<OpenedRun, OrchestratorError>> + Send + 'a>>;
+
+    fn get<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<WorkflowRun>, OrchestratorError>> + Send + 'a>>;
+}
+
+impl<L, S, R> Serve for Orchestrator<L, S, R>
+where
+    L: LlmProvider + 'static,
+    S: Sandbox + 'static,
+    R: RunStore + 'static,
+{
+    fn open_issue<'a>(
+        &'a self,
+        issue: IssueIntake,
+    ) -> Pin<Box<dyn Future<Output = Result<OpenedRun, OrchestratorError>> + Send + 'a>> {
+        Box::pin(Orchestrator::open_issue(self, issue))
+    }
+
+    fn get<'a>(
+        &'a self,
+        id: Uuid,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<WorkflowRun>, OrchestratorError>> + Send + 'a>>
+    {
+        Box::pin(Orchestrator::get(self, id))
+    }
+}
+
 #[derive(Clone)]
-struct AppState {
-    orchestrator: Arc<Orchestrator<StubLlm, DisabledSandbox>>,
+pub(crate) struct AppState {
+    orchestrator: Arc<dyn Serve>,
     api_token: Option<Arc<str>>,
 }
 
-/// Build the router used by the binary and the HTTP tests.
+/// Build the router used by the HTTP tests and by `FACTORY_STORE=memory`.
 ///
-/// `config.bind` is ignored here; the binary binds the socket.
+/// `config.store` is ignored. The binary calls [`build_app_with_store`] when
+/// the environment selects Postgres.
 pub fn build_app(config: &ServerConfig) -> Router {
+    build_app_with_parts(
+        config,
+        StubLlm::new(),
+        DisabledSandbox,
+        MemoryStore::default(),
+    )
+}
+
+/// Build the router on `store`, using the stub model.
+pub fn build_app_with_store<R>(config: &ServerConfig, store: R) -> Router
+where
+    R: RunStore + 'static,
+{
+    build_app_with_parts(config, StubLlm::new(), DisabledSandbox, store)
+}
+
+/// Build the router from explicit engine parts.
+///
+/// Tests use this to count model calls. The binary uses [`build_app`] or
+/// [`build_app_with_store`].
+pub fn build_app_with_parts<L, S, R>(config: &ServerConfig, llm: L, sandbox: S, store: R) -> Router
+where
+    L: LlmProvider + 'static,
+    S: Sandbox + 'static,
+    R: RunStore + 'static,
+{
     let factory = FactoryConfig::new(&config.trigger_label);
+    let orchestrator: Arc<dyn Serve> =
+        Arc::new(Orchestrator::with_store(llm, sandbox, factory, store));
     let state = AppState {
-        orchestrator: Arc::new(Orchestrator::new(StubLlm::new(), DisabledSandbox, factory)),
+        orchestrator,
         api_token: config
             .api_token
             .as_deref()
