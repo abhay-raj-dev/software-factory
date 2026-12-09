@@ -26,7 +26,7 @@ npm --prefix apps/github-app test
 | Change when an issue is accepted or how a plan is built | `crates/factory-core/src/orchestrator.rs` |
 | Change `.github/factory.yml` or `AGENTS.md` loading | `crates/factory-core/src/config.rs` and `schema/factory-config.schema.json` |
 | Change how runs are stored | `RunStore` in `crates/factory-core/src/store.rs`. The Postgres implementation and migrations are `crates/factory-store-pg`. |
-| Add a model provider | Implement `LlmProvider` in `crates/factory-core/src/llm.rs`. The server constructs `StubLlm` today; swap it in `factory-server` when a real provider exists. |
+| Add a model provider | Implement `LlmProvider` in `crates/factory-core/src/llm.rs`. Keys are resolved in `credentials.rs` and are not stored on a run. The server still plans with `StubLlm`; the HTTP client is the next change. |
 | Run tools | Implement `Sandbox`. `DisabledSandbox` is the default and the HTTP API has no tool route. Do not shell out on the factory host. |
 | Change the JSON API | `crates/factory-server` and the parser in `apps/github-app/src/core-client.ts`. Update both tests. |
 | Change the GitHub comment or which label triggers a run | `apps/github-app/src` |
@@ -47,7 +47,7 @@ GitHub Actions runs those on every pull request, plus `scripts/smoke.sh`.
 
 ## Secrets
 
-Do not commit `.env`, private keys, or webhook secrets. `.env.example` holds placeholders only. The local value `dev-only-change-me` is for signing demo webhooks on your machine.
+Do not commit `.env`, `.env.llm`, private keys, or webhook secrets. `.env.example` holds shared placeholders and must not name an LLM key. Those keys belong in `.env.llm`, copied from `.env.llm.example`, because only `factory-server` reads that file. The local value `dev-only-change-me` is for signing demo webhooks on your machine.
 
 ## License
 

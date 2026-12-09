@@ -16,6 +16,7 @@
 #![warn(missing_docs)]
 
 mod config;
+mod credentials;
 mod domain;
 mod llm;
 mod orchestrator;
@@ -28,9 +29,17 @@ pub use config::{
     RepoConfig, RepoContext, RepoLanguage, RepoLimits, RepoPaths, RepoResolution, RepoSnapshot,
     RunMode, authorize_command, detect_language, resolve_repo, truncate_agents_md,
 };
-pub use domain::{IssueIntake, Plan, RejectionReason, Transition, WorkflowRun, utc_now};
+pub use credentials::{
+    BuiltProvider, CredentialError, CredentialGate, CredentialRef, CredentialResolver,
+    CredentialScope, CredentialSource, CredentialUse, DEMO_ENV_VAR, EnvCredentialResolver,
+    EnvLookup, LlmSettings, ProcessEnv, ProviderConfig, ProviderKind, ProviderRegistry,
+};
+pub use domain::{
+    FailureReason, IssueIntake, Plan, RejectionReason, Transition, WorkflowRun, utc_now,
+};
 pub use llm::{
-    Completion, CompletionPurpose, CompletionRequest, LlmError, LlmProvider, STUB_MODEL, StubLlm,
+    Completion, CompletionPurpose, CompletionRequest, LlmError, LlmProvider, ProviderCapabilities,
+    STUB_MODEL, StubLlm,
 };
 pub use orchestrator::{
     FactoryConfig, OpenedRun, Orchestrator, OrchestratorError, SCAFFOLD_PLAN_STEPS, ToolGateError,

@@ -19,8 +19,9 @@ use std::sync::Arc;
 
 use axum::Router;
 use factory_core::{
-    DisabledSandbox, FactoryConfig, IssueIntake, LlmProvider, MemoryStore, OpenedRun, Orchestrator,
-    OrchestratorError, RepoSnapshot, RunStore, Sandbox, StubLlm, WorkflowRun,
+    CredentialGate, DisabledSandbox, FactoryConfig, IssueIntake, LlmProvider, MemoryStore,
+    OpenedRun, Orchestrator, OrchestratorError, RepoSnapshot, RunStore, Sandbox, StubLlm,
+    WorkflowRun,
 };
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
@@ -82,11 +83,12 @@ pub(crate) struct AppState {
 /// `config.store` is ignored. The binary calls [`build_app_with_store`] when
 /// the environment selects Postgres.
 pub fn build_app(config: &ServerConfig) -> Router {
-    build_app_with_parts(
+    assemble(
         config,
         StubLlm::new(),
         DisabledSandbox,
         MemoryStore::default(),
+        gate_from(config),
     )
 }
 
@@ -95,10 +97,16 @@ pub fn build_app_with_store<R>(config: &ServerConfig, store: R) -> Router
 where
     R: RunStore + 'static,
 {
-    build_app_with_parts(config, StubLlm::new(), DisabledSandbox, store)
+    assemble(
+        config,
+        StubLlm::new(),
+        DisabledSandbox,
+        store,
+        gate_from(config),
+    )
 }
 
-/// Build the router from explicit engine parts.
+/// Build the router from explicit engine parts, without a credential gate.
 ///
 /// Tests use this to count model calls. The binary uses [`build_app`] or
 /// [`build_app_with_store`].
@@ -108,9 +116,50 @@ where
     S: Sandbox + 'static,
     R: RunStore + 'static,
 {
+    assemble(config, llm, sandbox, store, None)
+}
+
+/// Build the router with an explicit credential gate and the stub planner.
+///
+/// The gate resolves a key and drops it before the stub writes the plan text.
+/// The HTTP client that would send the key is not part of this crate.
+pub fn build_app_with_credentials<L, S, R>(
+    config: &ServerConfig,
+    llm: L,
+    sandbox: S,
+    store: R,
+    gate: CredentialGate,
+) -> Router
+where
+    L: LlmProvider + 'static,
+    S: Sandbox + 'static,
+    R: RunStore + 'static,
+{
+    assemble(config, llm, sandbox, store, Some(gate))
+}
+
+fn gate_from(config: &ServerConfig) -> Option<CredentialGate> {
+    config.llm.clone().map(CredentialGate::from_process_env)
+}
+
+fn assemble<L, S, R>(
+    config: &ServerConfig,
+    llm: L,
+    sandbox: S,
+    store: R,
+    gate: Option<CredentialGate>,
+) -> Router
+where
+    L: LlmProvider + 'static,
+    S: Sandbox + 'static,
+    R: RunStore + 'static,
+{
     let factory = FactoryConfig::new(&config.trigger_label);
-    let orchestrator: Arc<dyn Serve> =
-        Arc::new(Orchestrator::with_store(llm, sandbox, factory, store));
+    let mut orchestrator = Orchestrator::with_store(llm, sandbox, factory, store);
+    if let Some(gate) = gate {
+        orchestrator = orchestrator.with_credential_gate(gate);
+    }
+    let orchestrator: Arc<dyn Serve> = Arc::new(orchestrator);
     let state = AppState {
         orchestrator,
         api_token: config

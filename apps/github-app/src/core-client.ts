@@ -130,6 +130,8 @@ function isRunResponse(value: unknown): value is RunResponse {
   const planOk = value.plan === null || isPlan(value.plan);
   const rejectionOk = value.rejection_reason === null || typeof value.rejection_reason === "string";
   const deliveryOk = value.delivery_id === null || typeof value.delivery_id === "string";
+  const optionalText = (field: unknown) =>
+    field === undefined || field === null || typeof field === "string";
   const transitions = value.transitions;
   const branchOk = value.default_branch === null || typeof value.default_branch === "string";
   const agentsOk = value.agents_md === null || typeof value.agents_md === "string";
@@ -150,6 +152,11 @@ function isRunResponse(value: unknown): value is RunResponse {
     commentOk &&
     configOk &&
     isConfigError(value.config_error) &&
+    optionalText(value.provider_kind) &&
+    optionalText(value.model) &&
+    optionalText(value.credential_source) &&
+    optionalText(value.failure_reason) &&
+    optionalText(value.failure_comment) &&
     Array.isArray(transitions) &&
     transitions.every(isTransition)
   );

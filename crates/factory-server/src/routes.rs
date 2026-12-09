@@ -11,8 +11,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use factory_core::{
-    ConfigFault, FactoryConfig, IssueIntake, Plan, RejectionReason, RepoConfig, RepoSnapshot,
-    RunMode, Stage, Transition, WorkflowRun,
+    ConfigFault, CredentialSource, FactoryConfig, FailureReason, IssueIntake, LlmSettings, Plan,
+    ProviderKind, RejectionReason, RepoConfig, RepoSnapshot, RunMode, Stage, Transition,
+    WorkflowRun,
 };
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -42,6 +43,15 @@ pub enum ConfigError {
     /// `FACTORY_STORE` was not `memory` or `postgres`.
     #[error("FACTORY_STORE must be memory or postgres")]
     UnknownStore,
+    /// `FACTORY_LLM_PROVIDER` was not a known kind.
+    #[error("FACTORY_LLM_PROVIDER must be openai, anthropic, or openai_compat")]
+    UnknownLlmProvider,
+    /// A provider was selected without `FACTORY_LLM_MODEL`.
+    #[error("FACTORY_LLM_MODEL is required when FACTORY_LLM_PROVIDER is set")]
+    LlmModelRequired,
+    /// `openai_compat` was selected without `FACTORY_LLM_BASE_URL`.
+    #[error("FACTORY_LLM_BASE_URL is required when FACTORY_LLM_PROVIDER=openai_compat")]
+    LlmBaseUrlRequired,
 }
 
 /// Configuration shared by the binary and [`crate::build_app`].
@@ -59,6 +69,10 @@ pub struct ServerConfig {
     pub database_url: Option<String>,
     /// Apply sqlx migrations during startup. Ignored for the memory store.
     pub migrate_on_start: bool,
+    /// When set, planning resolves a key before calling the model.
+    ///
+    /// The key is not in this value. Unset keeps the stub planner.
+    pub llm: Option<LlmSettings>,
 }
 
 impl ServerConfig {
@@ -107,6 +121,7 @@ impl ServerConfig {
             "" => StoreMode::Postgres,
             _ => return Err(ConfigError::UnknownStore),
         };
+        let llm = llm_settings(&mut lookup)?;
         Ok(Self {
             bind,
             trigger_label,
@@ -114,8 +129,45 @@ impl ServerConfig {
             store,
             database_url,
             migrate_on_start,
+            llm,
         })
     }
+}
+
+fn llm_settings(
+    lookup: &mut impl FnMut(&str) -> Option<String>,
+) -> Result<Option<LlmSettings>, ConfigError> {
+    let raw = lookup("FACTORY_LLM_PROVIDER").unwrap_or_default();
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let kind = ProviderKind::parse(raw).ok_or(ConfigError::UnknownLlmProvider)?;
+    let model = lookup("FACTORY_LLM_MODEL").unwrap_or_default();
+    let model = model.trim().to_owned();
+    if model.is_empty() {
+        return Err(ConfigError::LlmModelRequired);
+    }
+    let base_url = lookup("FACTORY_LLM_BASE_URL")
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if kind == ProviderKind::OpenAiCompat && base_url.is_none() {
+        return Err(ConfigError::LlmBaseUrlRequired);
+    }
+    let demo_mode = matches!(
+        lookup("FACTORY_DEMO_MODE")
+            .as_deref()
+            .map(str::trim)
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("1" | "true" | "yes")
+    );
+    Ok(Some(LlmSettings {
+        kind,
+        model,
+        base_url,
+        demo_mode,
+    }))
 }
 
 const MAX_REPOSITORY_LEN: usize = 200;
@@ -172,6 +224,11 @@ pub struct RunResponse {
     pub delivery_id: Option<String>,
     pub plan: Option<Plan>,
     pub rejection_reason: Option<RejectionReason>,
+    pub provider_kind: Option<ProviderKind>,
+    pub model: Option<String>,
+    pub credential_source: Option<CredentialSource>,
+    pub failure_reason: Option<FailureReason>,
+    pub failure_comment: Option<String>,
     pub transitions: Vec<Transition>,
     pub created_at: DateTime<Utc>,
     /// `plan_only` when `.github/factory.yml` is missing or invalid.
@@ -198,6 +255,11 @@ impl From<WorkflowRun> for RunResponse {
             delivery_id: run.issue.delivery_id,
             plan: run.plan,
             rejection_reason: run.rejection_reason,
+            provider_kind: run.provider_kind,
+            model: run.model,
+            credential_source: run.credential_source,
+            failure_reason: run.failure_reason,
+            failure_comment: run.failure_comment,
             transitions: run.history,
             created_at: run.created_at,
             mode: run.repo.mode,
@@ -572,5 +634,70 @@ mod tests {
         })
         .expect_err("refused");
         assert_eq!(error, ConfigError::UnknownStore);
+    }
+
+    #[test]
+    fn llm_settings_require_a_model_and_a_compat_base_url() {
+        let config = lookup(&[
+            ("FACTORY_STORE", "memory"),
+            ("FACTORY_LLM_PROVIDER", " OpenAI "),
+            ("FACTORY_LLM_MODEL", " gpt-test "),
+            ("FACTORY_DEMO_MODE", " YES "),
+            (
+                "FACTORY_LLM_KEY__ACME__OPENAI",
+                "sk-sentinel-should-not-be-copied",
+            ),
+            ("FACTORY_DEMO_LLM_KEY", "sk-sentinel-should-not-be-copied"),
+        ]);
+        let llm = config.llm.as_ref().expect("provider");
+        assert_eq!(llm.kind, ProviderKind::OpenAi);
+        assert_eq!(llm.model, "gpt-test");
+        assert!(llm.demo_mode);
+        assert!(llm.base_url.is_none());
+        assert!(!format!("{config:?}").contains("sk-sentinel"));
+
+        let error = ServerConfig::from_lookup(|key| match key {
+            "FACTORY_STORE" => Some("memory".to_owned()),
+            "FACTORY_LLM_PROVIDER" => Some("openai".to_owned()),
+            _ => None,
+        })
+        .expect_err("model");
+        assert_eq!(error, ConfigError::LlmModelRequired);
+
+        let error = ServerConfig::from_lookup(|key| match key {
+            "FACTORY_STORE" => Some("memory".to_owned()),
+            "FACTORY_LLM_PROVIDER" => Some("openai_compat".to_owned()),
+            "FACTORY_LLM_MODEL" => Some("llama".to_owned()),
+            _ => None,
+        })
+        .expect_err("base url");
+        assert_eq!(error, ConfigError::LlmBaseUrlRequired);
+
+        let error = ServerConfig::from_lookup(|key| match key {
+            "FACTORY_STORE" => Some("memory".to_owned()),
+            "FACTORY_LLM_PROVIDER" => Some("bedrock".to_owned()),
+            _ => None,
+        })
+        .expect_err("kind");
+        assert_eq!(error, ConfigError::UnknownLlmProvider);
+    }
+
+    #[test]
+    fn shared_env_example_has_no_llm_keys() {
+        let shared = include_str!("../../../.env.example");
+        assert!(
+            !mentions_llm_key(shared),
+            ".env.example is loaded by the GitHub App and must not name an LLM key"
+        );
+        let server_only = include_str!("../../../.env.llm.example");
+        assert!(
+            mentions_llm_key(server_only),
+            ".env.llm.example should show where the server-only keys go"
+        );
+    }
+
+    fn mentions_llm_key(text: &str) -> bool {
+        text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .any(|token| token.starts_with("FACTORY_") && token.contains("LLM_KEY"))
     }
 }

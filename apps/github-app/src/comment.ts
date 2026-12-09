@@ -10,10 +10,15 @@ export function renderPlanComment(run: RunResponse, issueUrl: string): string {
   const steps = (run.plan?.steps ?? []).map((step, index) => `${index + 1}. ${step}`).join("\n");
   const issueRef = issueUrl ? `[#${run.issue_number}](${issueUrl})` : `#${run.issue_number}`;
   const model = run.plan?.model ?? "unknown";
+  const demo =
+    run.credential_source === "demo"
+      ? ["", "_Demo mode. This plan used the shared demo key and will not continue past planning._"]
+      : [];
   const plan = [
     "## Software Factory plan",
     "",
     `**Run** \`${run.id}\` · **Stage** \`${run.stage}\` · **Issue** ${issueRef} in \`${run.repository}\``,
+    ...demo,
     "",
     summary,
     "",

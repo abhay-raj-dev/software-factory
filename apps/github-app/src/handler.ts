@@ -48,6 +48,18 @@ export async function handleLabeledIssue(input: HandleInput): Promise<HandleResu
     );
     return { acted: true, runId: run.id, body: run.intake_comment };
   }
+  if (
+    run.stage === "failed" &&
+    run.failure_reason === "missing_credentials" &&
+    run.failure_comment
+  ) {
+    const body = run.failure_comment;
+    await input.commenter.createComment(
+      { owner, repo, issueNumber: input.issue.number },
+      body,
+    );
+    return { acted: true, runId: run.id, body };
+  }
   if (run.stage !== "plan" || run.plan === null) {
     return { acted: false, reason: "not_planned", runId: run.id };
   }

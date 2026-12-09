@@ -21,6 +21,14 @@ describe("renderPlanComment", () => {
     const body = renderPlanComment(sampleRun(), "");
     expect(body).toContain("#42");
     expect(body).not.toContain("](");
+    expect(body).not.toContain("Demo mode");
+  });
+
+  it("marks a plan that used the demo key", () => {
+    const body = renderPlanComment(sampleRun({ credential_source: "demo" }), "");
+    expect(body).toContain(
+      "Demo mode. This plan used the shared demo key and will not continue past planning.",
+    );
   });
 });
 

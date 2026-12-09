@@ -1,7 +1,11 @@
 //! `factory-server` binary.
 //!
-//! Loads an optional `.env` from the working directory, then serves the
-//! router from [`factory_server::build_app`] until SIGINT or SIGTERM.
+//! Loads an optional `.env` and `.env.llm` from the working directory, then
+//! serves the router from [`factory_server::build_app`] until SIGINT or SIGTERM.
+//!
+//! `.env.llm` is only for language-model keys. The GitHub App reads `.env`
+//! and must not see those keys, so this process loads `.env.llm` and nothing
+//! else in the repository does.
 
 use std::io::ErrorKind;
 
@@ -17,13 +21,13 @@ async fn main() {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // Keys are loaded first and are not overridden by the shared `.env`.
+    // A variable already in the process environment is left alone.
+    let llm_env = dotenvy::from_filename(".env.llm");
     let dotenv_result = dotenvy::dotenv();
     init_tracing();
-    match dotenv_result {
-        Ok(path) => tracing::debug!(path = %path.display(), "loaded .env"),
-        Err(error) if dotenv_not_found(&error) => {}
-        Err(error) => tracing::warn!(%error, "could not load .env"),
-    }
+    log_dotenv(".env.llm", llm_env);
+    log_dotenv(".env", dotenv_result);
 
     let config = factory_server::ServerConfig::from_env()?;
     tracing::info!(
@@ -33,6 +37,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         store = store_name(config.store),
         migrate_on_start = config.migrate_on_start,
         sandbox = "disabled",
+        llm = llm_name(&config),
         "factory-server starting"
     );
     if config.api_token.is_none() {
@@ -69,6 +74,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn llm_name(config: &factory_server::ServerConfig) -> &'static str {
+    config
+        .llm
+        .as_ref()
+        .map(|settings| settings.kind.as_str())
+        .unwrap_or("stub")
+}
+
 fn store_name(store: factory_server::StoreMode) -> &'static str {
     match store {
         factory_server::StoreMode::Memory => "memory",
@@ -83,6 +96,14 @@ fn init_tracing() {
         .with_target(false)
         .compact()
         .init();
+}
+
+fn log_dotenv(name: &str, result: Result<std::path::PathBuf, dotenvy::Error>) {
+    match result {
+        Ok(path) => tracing::debug!(path = %path.display(), file = name, "loaded env file"),
+        Err(error) if dotenv_not_found(&error) => {}
+        Err(error) => tracing::warn!(%error, file = name, "could not load env file"),
+    }
 }
 
 fn dotenv_not_found(error: &dotenvy::Error) -> bool {

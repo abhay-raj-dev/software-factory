@@ -115,6 +115,11 @@ pub async fn labeled_issue_returns_a_plan_and_can_be_read_back(router: axum::Rou
     assert!(summary.contains("Add a health endpoint"));
     assert!(summary.contains("placeholder"));
     assert_eq!(body["plan"]["model"], "stub-planner-v0");
+    assert_eq!(body["model"], "stub-planner-v0");
+    assert!(body["provider_kind"].is_null());
+    assert!(body["credential_source"].is_null());
+    assert!(body["failure_reason"].is_null());
+    assert!(body["failure_comment"].is_null());
     let steps = body["plan"]["steps"].as_array().expect("steps");
     assert_eq!(steps.len(), 4);
     assert_eq!(steps[2], "Run the project test suite inside the sandbox.");
@@ -250,6 +255,8 @@ pub async fn missing_label_is_a_rejected_run(router: axum::Router) {
     assert_eq!(body["stage"], "rejected");
     assert_eq!(body["rejection_reason"], "missing_trigger_label");
     assert!(body["plan"].is_null());
+    assert!(body["failure_reason"].is_null());
+    assert!(body["model"].is_null());
     let events: Vec<&str> = body["transitions"]
         .as_array()
         .expect("transitions")

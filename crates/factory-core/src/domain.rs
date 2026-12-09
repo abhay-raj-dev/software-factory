@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::config::RepoContext;
+use crate::credentials::{CredentialSource, ProviderKind};
 use crate::workflow::{Event, Stage};
 
 /// A GitHub issue as the factory received it.
@@ -89,6 +90,39 @@ impl std::fmt::Display for RejectionReason {
     }
 }
 
+/// Why a run is [`crate::Stage::Failed`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureReason {
+    /// No environment variable held a key for this installation and provider.
+    MissingCredentials,
+}
+
+impl FailureReason {
+    /// Stable wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MissingCredentials => "missing_credentials",
+        }
+    }
+
+    /// Parse [`Self::as_str`]. Unknown values return `None`.
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "missing_credentials" => Some(Self::MissingCredentials),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for FailureReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One accepted move in a run's history.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Transition {
@@ -117,6 +151,16 @@ pub struct WorkflowRun {
     pub plan_hash: Option<String>,
     /// Set when the run is [`Stage::Rejected`].
     pub rejection_reason: Option<RejectionReason>,
+    /// Provider the run was configured with. Never a key.
+    pub provider_kind: Option<ProviderKind>,
+    /// Model id recorded for the run. The plan's own model id stays on [`Plan::model`].
+    pub model: Option<String>,
+    /// Which environment variable supplied the key, when one was resolved.
+    pub credential_source: Option<CredentialSource>,
+    /// Set when the run is [`Stage::Failed`] for a credential rule.
+    pub failure_reason: Option<FailureReason>,
+    /// One-line operator comment. Names an environment variable, never a key.
+    pub failure_comment: Option<String>,
     /// Stored revision. Starts at 1. Each successful [`crate::RunStore::transition`] increments it.
     pub version: i64,
     /// Accepted transitions, oldest first.
@@ -144,6 +188,11 @@ impl WorkflowRun {
             plan: None,
             plan_hash: None,
             rejection_reason: None,
+            provider_kind: None,
+            model: None,
+            credential_source: None,
+            failure_reason: None,
+            failure_comment: None,
             version: 1,
             history: Vec::new(),
             created_at: now,
@@ -202,5 +251,13 @@ mod tests {
         let reason = RejectionReason::MissingTriggerLabel;
         assert_eq!(RejectionReason::parse(reason.as_str()), Some(reason));
         assert_eq!(RejectionReason::parse("nope"), None);
+    }
+
+    #[test]
+    fn failure_reason_wire_value_round_trips() {
+        let reason = FailureReason::MissingCredentials;
+        assert_eq!(FailureReason::parse(reason.as_str()), Some(reason));
+        assert_eq!(FailureReason::parse("demo_credentials"), None);
+        assert_eq!(FailureReason::parse("missing_trigger_label"), None);
     }
 }
