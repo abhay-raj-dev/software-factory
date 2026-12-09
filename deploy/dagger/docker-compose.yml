@@ -1,0 +1,28 @@
+# Reference Dagger engine for a single-host factory (decision D3).
+# This file is separate from the root compose file so `docker compose up`
+# keeps starting only Postgres.
+#
+# The engine runs as a privileged container (it needs CAP_SYS_ADMIN). Cloud
+# Run cannot add that capability, so this service stays on the factory host.
+# No host port is published: the CLI reaches the engine through the Docker
+# socket on this machine.
+#
+# CPU, memory, and pids are the v1 resource caps. Dagger's exec API has no
+# per-command cgroup arguments, so the container cgroup is the limit.
+# engine.json refuses insecureRootCapabilities and, with it, host-network
+# entitlements.
+
+services:
+  dagger-engine:
+    image: registry.dagger.io/engine:v1.0.0-beta.31
+    privileged: true
+    restart: unless-stopped
+    cpus: 2
+    mem_limit: 4g
+    pids_limit: 256
+    volumes:
+      - dagger-engine:/var/lib/dagger
+      - ./engine.json:/etc/dagger/engine.json:ro
+
+volumes:
+  dagger-engine:

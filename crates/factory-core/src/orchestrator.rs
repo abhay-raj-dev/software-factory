@@ -554,10 +554,7 @@ mod tests {
     async fn run_tool_uses_the_sandbox_and_is_not_an_http_feature() {
         let orchestrator = engine();
         let error = orchestrator
-            .run_tool(ToolRequest {
-                program: "cargo".to_owned(),
-                args: vec!["test".to_owned()],
-            })
+            .run_tool(ToolRequest::argv(["cargo", "test"]))
             .await
             .expect_err("default sandbox refuses");
         assert_eq!(

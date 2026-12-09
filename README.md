@@ -68,17 +68,19 @@ stateDiagram-v2
 
 ```
 crates/factory-core       Workflow engine: stages, runs, LlmProvider, Sandbox, RunStore
+crates/factory-sandbox-dagger  Dagger Sandbox. The server still uses DisabledSandbox.
 crates/factory-store-pg   Postgres RunStore and sqlx migrations
 crates/factory-server     HTTP API. No tool endpoint.
 apps/github-app           GitHub App. Verifies webhooks and posts the plan comment.
-fixtures/                 Sample POST /v1/runs body
+fixtures/                 Sample POST /v1/runs body and a sandbox fixture repo
 scripts/smoke.sh          Both processes, one signed webhook
 docker-compose.yml        Local Postgres
+deploy/dagger/            Reference engine, engine.json, and egress allowlist
 ```
 
 `LlmProvider` is the model port. The server wires `StubLlm`, which writes a deterministic summary and records the model id `stub-planner-v0`. The four plan steps are fixed until a provider returns structured output.
 
-`Sandbox` is the tool port. `DisabledSandbox` refuses every command. `Orchestrator::run_tool` is the in-process seam for a later implement stage. The HTTP API does not expose it.
+`Sandbox` is the tool port. `DisabledSandbox` refuses every command, and that is what the server wires. `factory-sandbox-dagger` implements the same trait on a self-hosted Dagger engine: argv commands, a client-side timeout, no host credentials in the workspace, and an egress allowlist. The HTTP API still has no tool route. See [docs/sandbox.md](docs/sandbox.md).
 
 Webhooks are verified with `@octokit/webhooks`. Comments use `@octokit/rest` with GitHub App installation auth from `@octokit/auth-app`. The decision of what to do with a label lives in `handleLabeledIssue`, which the tests call directly.
 
@@ -295,7 +297,7 @@ cargo sqlx prepare --workspace
 2. **Persistence.** Runs and webhook deliveries are stored in Postgres. A delivery id is claimed once, and a stale run version does not overwrite. The event timeline is still on the run; `run_events` is a later step.
 3. **Model providers.** OpenAI-compatible and Anthropic clients behind `LlmProvider`, with the plan steps coming back as structured output.
 4. **Plan approval.** A comment command such as `/factory approve` applies `approve_plan` and moves the run to `Implement`.
-5. **Sandbox.** Run git, formatters, and tests in a worktree inside a container or a Dagger pipeline. The factory host stays off limits, and the HTTP API still has no tool route.
+5. **Sandbox.** `factory-sandbox-dagger` runs commands in a Dagger workspace. The factory host stays off limits, and the HTTP API still has no tool route. Wiring a run to that workspace is a later step.
 6. **Implement.** Branch, edit, and commit from the approved plan.
 7. **Pull request.** Open the PR, link the run, and answer review comments. `request_changes` returns the run to `Implement`.
 8. **Trace the run.** Carry the GitHub delivery id through logs so one issue can be followed from webhook to comment.

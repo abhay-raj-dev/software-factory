@@ -1,0 +1,18 @@
+# Hosts the reference deployment may open connections to.
+# One hostname per line. Blank lines and # comments are ignored.
+# `*.example.com` matches one or more labels under example.com.
+# The sandbox has no GitHub token, so api.github.com is not listed.
+crates.io
+static.crates.io
+index.crates.io
+registry.npmjs.org
+registry.yarnpkg.org
+pypi.org
+files.pythonhosted.org
+proxy.golang.org
+sum.golang.org
+github.com
+codeload.github.com
+objects.githubusercontent.com
+*.docker.io
+production.cloudflare.docker.com

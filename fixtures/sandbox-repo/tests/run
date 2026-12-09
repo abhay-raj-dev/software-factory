@@ -1,0 +1,5 @@
+#!/bin/sh
+echo sandbox-ok
+echo sandbox-err >&2
+printf 'from-exec\n' > src/from-exec.txt
+exit 0

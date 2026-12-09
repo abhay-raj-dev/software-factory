@@ -1,0 +1,14 @@
+# Reference egress policy for the factory host.
+# Generate the address sets from deploy/dagger/allowlist.txt at apply time.
+# A destination that is not listed is logged with the prefix security_denied
+# and dropped. Loopback and DNS stay open so listed names can be resolved.
+table inet factory_egress {
+	chain output {
+		type filter hook output priority 0; policy drop;
+		ct state established,related accept
+		oif "lo" accept
+		udp dport 53 accept
+		tcp dport 53 accept
+		log prefix "security_denied " counter drop
+	}
+}

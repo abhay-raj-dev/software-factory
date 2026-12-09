@@ -11,9 +11,11 @@ publish = false
 
 [dependencies]
 chrono = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
+tar = "0.4"
 thiserror = { workspace = true }
 tokio = { version = "1", features = ["time"] }
 tracing = { workspace = true }

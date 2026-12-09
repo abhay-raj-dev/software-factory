@@ -4,6 +4,7 @@ members = [
     "crates/factory-core",
     "crates/factory-store-pg",
     "crates/factory-server",
+    "crates/factory-sandbox-dagger",
 ]
 
 [workspace.package]
