@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use factory_core::{
-    DeliveryReservation, DisabledSandbox, Event, FactoryConfig, IssueIntake, LlmError, LlmProvider,
-    Orchestrator, Plan, RejectionReason, RepoSnapshot, RunMode, RunStore, Stage, StoreError,
-    StubLlm, WorkflowRun,
+    CredentialSource, DeliveryReservation, DisabledSandbox, Event, FactoryConfig, FailureReason,
+    IssueIntake, LlmError, LlmProvider, Orchestrator, Plan, ProviderKind, RejectionReason,
+    RepoSnapshot, RunMode, RunStore, Stage, StoreError, StubLlm, WorkflowRun,
 };
 use factory_store_pg::PgStore;
 
@@ -33,6 +33,7 @@ fn planned(delivery_id: Option<&str>) -> WorkflowRun {
         model: "stub-planner-v0".to_owned(),
     };
     run.plan_hash = Some(plan.content_hash());
+    run.model = Some(plan.model.clone());
     run.plan = Some(plan);
     run
 }
@@ -343,4 +344,63 @@ async fn repo_context_round_trips_and_invalid_config_is_failed(pool: sqlx::PgPoo
     .await
     .expect("outcome");
     assert_eq!(outcome, "failed");
+}
+
+#[sqlx::test]
+async fn credential_metadata_round_trips_and_a_failed_run_is_stored(pool: sqlx::PgPool) {
+    let store = PgStore::new(pool.clone());
+    let mut planned = planned(Some("cred"));
+    planned.provider_kind = Some(ProviderKind::OpenAi);
+    planned.model = Some("gpt-test".to_owned());
+    planned.credential_source = Some(CredentialSource::Default);
+    store
+        .reserve_delivery("cred", "issues")
+        .await
+        .expect("claim");
+    store.create_run(&planned).await.expect("create");
+    let loaded = store.get(planned.id).await.expect("get").expect("present");
+    assert_eq!(loaded, planned);
+    let provider: String = sqlx::query_scalar("select provider from runs where id = $1")
+        .bind(planned.id)
+        .fetch_one(&pool)
+        .await
+        .expect("provider");
+    let source: String = sqlx::query_scalar("select credential_source from runs where id = $1")
+        .bind(planned.id)
+        .fetch_one(&pool)
+        .await
+        .expect("source");
+    assert_eq!(provider, "openai");
+    assert_eq!(source, "default");
+
+    let mut failed = WorkflowRun::open(issue(Some("miss")));
+    failed.apply(Event::Receive).expect("receive");
+    failed.apply(Event::Fail).expect("fail");
+    failed.provider_kind = Some(ProviderKind::Anthropic);
+    failed.model = Some("claude-test".to_owned());
+    failed.failure_reason = Some(FailureReason::MissingCredentials);
+    failed.failure_comment = Some(
+        "Set FACTORY_LLM_KEY__ACME__ANTHROPIC to this installation's language-model API key."
+            .to_owned(),
+    );
+    store
+        .reserve_delivery("miss", "issues")
+        .await
+        .expect("claim");
+    store.create_run(&failed).await.expect("create");
+    let loaded = store.get(failed.id).await.expect("get").expect("present");
+    assert_eq!(loaded, failed);
+    let outcome: String =
+        sqlx::query_scalar("select outcome from webhook_deliveries where delivery_id = 'miss'")
+            .fetch_one(&pool)
+            .await
+            .expect("outcome");
+    assert_eq!(outcome, "failed");
+    let comment: String = sqlx::query_scalar("select failure_comment from runs where id = $1")
+        .bind(failed.id)
+        .fetch_one(&pool)
+        .await
+        .expect("comment");
+    assert!(comment.contains("FACTORY_LLM_KEY__ACME__ANTHROPIC"));
+    assert!(!comment.contains("sk-"));
 }

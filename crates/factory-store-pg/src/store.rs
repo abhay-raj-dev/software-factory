@@ -6,8 +6,8 @@
 
 use chrono::{DateTime, Utc};
 use factory_core::{
-    DeliveryReservation, Event, IssueIntake, Plan, RejectionReason, RepoContext, RunStore, Stage,
-    StoreError, Transition, WorkflowRun,
+    CredentialSource, DeliveryReservation, Event, FailureReason, IssueIntake, Plan, ProviderKind,
+    RejectionReason, RepoContext, RunStore, Stage, StoreError, Transition, WorkflowRun,
 };
 use sqlx::postgres::PgPool;
 use uuid::Uuid;
@@ -27,6 +27,10 @@ macro_rules! selected {
             plan_hash: $row.plan_hash,
             rejection_reason: $row.rejection_reason,
             provider: $row.provider,
+            model: $row.model,
+            credential_source: $row.credential_source,
+            failure_reason: $row.failure_reason,
+            failure_comment: $row.failure_comment,
             pr_url: $row.pr_url,
             transitions: $row.transitions,
             version: $row.version,
@@ -74,6 +78,10 @@ struct Selected {
     plan_hash: Option<String>,
     rejection_reason: Option<String>,
     provider: Option<String>,
+    model: Option<String>,
+    credential_source: Option<String>,
+    failure_reason: Option<String>,
+    failure_comment: Option<String>,
     pr_url: Option<String>,
     transitions: serde_json::Value,
     version: i64,
@@ -154,6 +162,10 @@ impl RunStore for PgStore {
                 r.plan_hash,
                 r.rejection_reason,
                 r.provider,
+                r.model,
+                r.credential_source,
+                r.failure_reason,
+                r.failure_comment,
                 r.pr_url,
                 r.transitions,
                 r.version,
@@ -265,6 +277,10 @@ impl RunStore for PgStore {
                 r.plan_hash,
                 r.rejection_reason,
                 r.provider,
+                r.model,
+                r.credential_source,
+                r.failure_reason,
+                r.failure_comment,
                 r.pr_url,
                 r.transitions,
                 r.version,
@@ -301,9 +317,13 @@ async fn insert_run(
     };
     let transitions = serde_json::to_value(&run.history).map_err(json_error)?;
     let repo_context = serde_json::to_value(&run.repo).map_err(json_error)?;
-    let model = run.plan.as_ref().map(|plan| plan.model.as_str());
+    let model = model_column(run);
     let stage = run.stage.as_str();
     let rejection = run.rejection_reason.map(RejectionReason::as_str);
+    let provider = provider_column(run, provider);
+    let credential_source = run.credential_source.map(CredentialSource::as_str);
+    let failure_reason = run.failure_reason.map(FailureReason::as_str);
+    let failure_comment = run.failure_comment.as_deref();
     sqlx::query!(
         r#"
         insert into runs (
@@ -325,9 +345,13 @@ async fn insert_run(
             version,
             created_at,
             updated_at,
+            credential_source,
+            failure_reason,
+            failure_comment,
             repo_context
         ) values (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
+            $19, $20, $21, $22
         )
         "#,
         run.id,
@@ -348,6 +372,9 @@ async fn insert_run(
         run.version,
         run.created_at,
         run.updated_at,
+        credential_source,
+        failure_reason,
+        failure_comment,
         repo_context,
     )
     .execute(&mut *tx)
@@ -368,9 +395,13 @@ async fn update_run(
         None => None,
     };
     let transitions = serde_json::to_value(&run.history).map_err(json_error)?;
-    let model = run.plan.as_ref().map(|plan| plan.model.as_str());
+    let model = model_column(run);
     let stage = run.stage.as_str();
     let rejection = run.rejection_reason.map(RejectionReason::as_str);
+    let provider = provider_column(run, provider);
+    let credential_source = run.credential_source.map(CredentialSource::as_str);
+    let failure_reason = run.failure_reason.map(FailureReason::as_str);
+    let failure_comment = run.failure_comment.as_deref();
     let result = sqlx::query!(
         r#"
         update runs
@@ -384,7 +415,10 @@ async fn update_run(
             pr_url = $9,
             transitions = $10,
             version = version + 1,
-            updated_at = $11
+            updated_at = $11,
+            credential_source = $12,
+            failure_reason = $13,
+            failure_comment = $14
         where id = $1 and version = $2
         "#,
         run.id,
@@ -398,6 +432,9 @@ async fn update_run(
         pr_url,
         transitions,
         run.updated_at,
+        credential_source,
+        failure_reason,
+        failure_comment,
     )
     .execute(&mut *tx)
     .await
@@ -419,7 +456,7 @@ async fn attach_delivery(
     let outcome = match run.stage {
         Stage::Rejected => "rejected",
         Stage::Failed => "failed",
-        // Intake stores a plan, a rejection, or a config failure.
+        // Intake stores a plan, a rejection, a config failure, or a credential failure.
         // Later stages do not rewrite this.
         _ => "planned",
     };
@@ -495,6 +532,10 @@ where
             r.plan_hash,
             r.rejection_reason,
             r.provider,
+            r.model,
+            r.credential_source,
+            r.failure_reason,
+            r.failure_comment,
             r.pr_url,
             r.transitions,
             r.version,
@@ -524,6 +565,21 @@ fn decode(selected: Selected) -> Result<Stored, StoreError> {
                 .ok_or_else(|| StoreError::Backend(format!("unknown rejection reason {value}")))
         })
         .transpose()?;
+    let credential_source = selected
+        .credential_source
+        .map(|value| {
+            CredentialSource::parse(&value)
+                .ok_or_else(|| StoreError::Backend(format!("unknown credential source {value}")))
+        })
+        .transpose()?;
+    let failure_reason = selected
+        .failure_reason
+        .map(|value| {
+            FailureReason::parse(&value)
+                .ok_or_else(|| StoreError::Backend(format!("unknown failure reason {value}")))
+        })
+        .transpose()?;
+    let provider_kind = selected.provider.as_deref().and_then(ProviderKind::parse);
     let labels: Vec<String> = serde_json::from_value(selected.issue_labels).map_err(json_error)?;
     let plan: Option<Plan> = selected
         .plan
@@ -550,6 +606,11 @@ fn decode(selected: Selected) -> Result<Stored, StoreError> {
         plan,
         plan_hash: selected.plan_hash,
         rejection_reason,
+        provider_kind,
+        model: selected.model,
+        credential_source,
+        failure_reason,
+        failure_comment: selected.failure_comment,
         version: selected.version,
         history,
         created_at: selected.created_at,
@@ -561,6 +622,21 @@ fn decode(selected: Selected) -> Result<Stored, StoreError> {
         provider: selected.provider,
         pr_url: selected.pr_url,
     })
+}
+
+/// Prefer the domain's provider kind. An unknown column value (the store test
+/// writes `stub`) is preserved across a transition that does not set a kind.
+fn provider_column<'a>(run: &'a WorkflowRun, preserved: Option<&'a str>) -> Option<&'a str> {
+    match run.provider_kind {
+        Some(kind) => Some(kind.as_str()),
+        None => preserved,
+    }
+}
+
+fn model_column(run: &WorkflowRun) -> Option<&str> {
+    run.model
+        .as_deref()
+        .or_else(|| run.plan.as_ref().map(|plan| plan.model.as_str()))
 }
 
 fn db(error: sqlx::Error) -> StoreError {

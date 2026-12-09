@@ -33,6 +33,32 @@ pub struct Completion {
     pub text: String,
 }
 
+/// What a provider can honestly claim about its endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderCapabilities {
+    /// The endpoint enforces a JSON schema itself.
+    pub native_strict_schema: bool,
+    /// The endpoint accepts tool calls.
+    pub tools: bool,
+    /// The endpoint can stream tokens.
+    pub streaming: bool,
+}
+
+impl ProviderCapabilities {
+    /// Nothing is claimed.
+    ///
+    /// This is the answer for the stub, and for an OpenAI-compatible endpoint
+    /// whose model has not been probed.
+    #[must_use]
+    pub const fn none() -> Self {
+        Self {
+            native_strict_schema: false,
+            tools: false,
+            streaming: false,
+        }
+    }
+}
+
 /// The provider failed before producing text.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{message}")]
@@ -64,6 +90,14 @@ pub trait LlmProvider: Send + Sync {
         &self,
         request: &CompletionRequest,
     ) -> impl std::future::Future<Output = Result<Completion, LlmError>> + Send;
+
+    /// Capabilities this provider will claim.
+    ///
+    /// The default is [`ProviderCapabilities::none`]. A hosted provider overrides it.
+    #[must_use]
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities::none()
+    }
 }
 
 /// Model id recorded on plans from [`StubLlm`].
@@ -136,5 +170,6 @@ mod tests {
         );
         assert!(completion.text.contains(STUB_MODEL));
         assert!(completion.text.contains("placeholder"));
+        assert_eq!(llm.capabilities(), ProviderCapabilities::none());
     }
 }

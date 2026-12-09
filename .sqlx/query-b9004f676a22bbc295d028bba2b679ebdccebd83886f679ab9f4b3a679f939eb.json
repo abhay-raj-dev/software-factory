@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            select\n                r.id,\n                r.repository,\n                r.issue_number,\n                r.issue_title,\n                r.issue_body,\n                r.issue_labels,\n                r.issue_html_url,\n                r.stage,\n                r.plan,\n                r.plan_hash,\n                r.rejection_reason,\n                r.provider,\n                r.pr_url,\n                r.transitions,\n                r.version,\n                r.created_at,\n                r.updated_at,\n                r.repo_context,\n                d.delivery_id as \"delivery_id?\"\n            from runs r\n            left join webhook_deliveries d on d.run_id = r.id\n            order by r.created_at desc, r.id desc\n            ",
+  "query": "\n        select\n            r.id,\n            r.repository,\n            r.issue_number,\n            r.issue_title,\n            r.issue_body,\n            r.issue_labels,\n            r.issue_html_url,\n            r.stage,\n            r.plan,\n            r.plan_hash,\n            r.rejection_reason,\n            r.provider,\n            r.model,\n            r.credential_source,\n            r.failure_reason,\n            r.failure_comment,\n            r.pr_url,\n            r.transitions,\n            r.version,\n            r.created_at,\n            r.updated_at,\n            r.repo_context,\n            d.delivery_id as \"delivery_id?\"\n        from runs r\n        left join webhook_deliveries d on d.run_id = r.id\n        where r.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -137,6 +137,50 @@
       },
       {
         "ordinal": 12,
+        "name": "model",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "model"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "credential_source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "credential_source"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "failure_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "failure_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "failure_comment",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "failure_comment"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
         "name": "pr_url",
         "type_info": "Text",
         "origin": {
@@ -147,7 +191,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 17,
         "name": "transitions",
         "type_info": "Jsonb",
         "origin": {
@@ -158,7 +202,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 18,
         "name": "version",
         "type_info": "Int8",
         "origin": {
@@ -169,7 +213,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 19,
         "name": "created_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -180,7 +224,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 20,
         "name": "updated_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -191,7 +235,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 21,
         "name": "repo_context",
         "type_info": "Jsonb",
         "origin": {
@@ -202,7 +246,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 22,
         "name": "delivery_id?",
         "type_info": "Text",
         "origin": {
@@ -214,7 +258,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Uuid"
+      ]
     },
     "nullable": [
       false,
@@ -230,13 +276,17 @@
       true,
       true,
       true,
+      true,
+      true,
+      true,
+      true,
       false,
       false,
       false,
       false,
       false,
-      false
+      true
     ]
   },
-  "hash": "f9cff0762bccf1f19d34c0abbe34c60191caa4a0a6294f35a1b3fd3f19b3ab5b"
+  "hash": "b9004f676a22bbc295d028bba2b679ebdccebd83886f679ab9f4b3a679f939eb"
 }

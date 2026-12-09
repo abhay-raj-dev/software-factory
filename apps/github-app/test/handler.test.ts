@@ -169,6 +169,32 @@ describe("handleLabeledIssue", () => {
     });
     expect(JSON.stringify(requests[0])).not.toContain("refs/pull");
   });
+
+  it("posts the one-line missing-key comment", async () => {
+    const comment =
+      "Set FACTORY_LLM_KEY__ACME__OPENAI to this installation's language-model API key.";
+    const { core } = scriptedCore(
+      sampleRun({
+        stage: "failed",
+        plan: null,
+        failure_reason: "missing_credentials",
+        failure_comment: comment,
+      }),
+    );
+    const { commenter, comments } = recordingCommenter();
+
+    const result = await handleLabeledIssue({
+      label: "factory",
+      triggerLabel: "factory",
+      deliveryId: "delivery-1",
+      issue: sampleIssue(),
+      core,
+      commenter,
+    });
+
+    expect(result).toEqual({ acted: true, runId: "run-1", body: comment });
+    expect(comments).toEqual([{ owner: "acme", repo: "widget", issueNumber: 42, body: comment }]);
+  });
 });
 
 describe("splitRepository", () => {

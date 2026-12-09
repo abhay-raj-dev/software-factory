@@ -8,7 +8,8 @@
 use std::time::Duration;
 
 use crate::config::{CommandDenial, RepoResolution, RepoSnapshot, authorize_command, resolve_repo};
-use crate::domain::{IssueIntake, Plan, RejectionReason, WorkflowRun};
+use crate::credentials::{CredentialError, CredentialGate};
+use crate::domain::{FailureReason, IssueIntake, Plan, RejectionReason, WorkflowRun};
 use crate::llm::{CompletionPurpose, CompletionRequest, LlmError, LlmProvider};
 use crate::sandbox::{Sandbox, SandboxError, ToolOutput, ToolRequest};
 use crate::store::{DeliveryReservation, MemoryStore, RunStore, StoreError};
@@ -82,6 +83,7 @@ pub struct Orchestrator<L, S, R> {
     sandbox: S,
     store: R,
     config: FactoryConfig,
+    credentials: Option<CredentialGate>,
 }
 
 impl<L, S> Orchestrator<L, S, MemoryStore>
@@ -110,7 +112,19 @@ where
             sandbox,
             store,
             config,
+            credentials: None,
         }
+    }
+
+    /// Resolve a language-model key before planning.
+    ///
+    /// The key is dropped before the model is called. A missing key stores a
+    /// failed run instead of calling the model. With no gate, planning stays
+    /// on the injected [`LlmProvider`] and records no credential source.
+    #[must_use]
+    pub fn with_credential_gate(mut self, gate: CredentialGate) -> Self {
+        self.credentials = Some(gate);
+        self
     }
 
     /// Trigger label this engine triages with.
@@ -162,8 +176,9 @@ where
     /// A repeated `delivery_id` returns the stored run and does not call the
     /// model again. The claim is taken before the model call, so overlapping
     /// requests share one plan. The model is not called for a rejected issue
-    /// or for an invalid `.github/factory.yml`. A provider failure stores
-    /// nothing and releases the claim.
+    /// or for an invalid `.github/factory.yml`, or for a run that fails because
+    /// no key is configured. A provider failure stores nothing and releases
+    /// the claim. A missing key stores a failed run.
     ///
     /// `repo` must be the default-branch snapshot. This method does not fetch
     /// GitHub itself.
@@ -294,6 +309,32 @@ where
         }
 
         run.apply(Event::Receive)?;
+        if let Some(gate) = &self.credentials {
+            match gate.record(&run.issue.repository, Stage::Plan) {
+                Ok(used) => {
+                    tracing::info!(
+                        run_id = %run.id,
+                        provider = used.kind.as_str(),
+                        model = %used.model,
+                        credential_source = used.source.as_str(),
+                        "resolved llm credentials"
+                    );
+                    run.provider_kind = Some(used.kind);
+                    run.model = Some(used.model);
+                    run.credential_source = Some(used.source);
+                }
+                Err(CredentialError::Missing { env_var, comment }) => {
+                    missing_credentials(&mut run, gate, comment, &env_var)?;
+                    return Ok(run);
+                }
+                Err(CredentialError::InvalidOwner { comment }) => {
+                    missing_credentials(&mut run, gate, comment, "")?;
+                    return Ok(run);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+
         run.apply(Event::Accept)?;
         let completion = self.llm.complete(&plan_request(&run)).await?;
         let plan = Plan {
@@ -302,9 +343,17 @@ where
                 .iter()
                 .map(|step| (*step).to_owned())
                 .collect(),
-            model: completion.model,
+            model: completion.model.clone(),
         };
-        tracing::info!(run_id = %run.id, model = %plan.model, stage = %Stage::Plan, "planned issue");
+        if run.model.is_none() {
+            run.model = Some(completion.model);
+        }
+        tracing::info!(
+            run_id = %run.id,
+            model = %plan.model,
+            stage = %Stage::Plan,
+            "planned issue"
+        );
         run.plan_hash = Some(plan.content_hash());
         run.plan = Some(plan);
         Ok(run)
@@ -356,6 +405,37 @@ where
             .iter()
             .any(|label| label == &self.config.trigger_label)
     }
+}
+
+fn missing_credentials(
+    run: &mut WorkflowRun,
+    gate: &CredentialGate,
+    comment: String,
+    env_var: &str,
+) -> Result<(), OrchestratorError> {
+    run.apply(Event::Fail)?;
+    run.provider_kind = Some(gate.kind());
+    run.model = Some(gate.model().to_owned());
+    run.credential_source = None;
+    run.failure_reason = Some(FailureReason::MissingCredentials);
+    run.failure_comment = Some(comment);
+    if env_var.is_empty() {
+        tracing::info!(
+            run_id = %run.id,
+            provider = gate.kind().as_str(),
+            model = gate.model(),
+            "missing llm credentials"
+        );
+    } else {
+        tracing::info!(
+            run_id = %run.id,
+            provider = gate.kind().as_str(),
+            model = gate.model(),
+            env_var,
+            "missing llm credentials"
+        );
+    }
+    Ok(())
 }
 
 fn plan_request(run: &WorkflowRun) -> CompletionRequest {
@@ -432,6 +512,9 @@ pub enum OrchestratorError {
     /// The run store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// Provider settings or a credential rule failed before a key could be used.
+    #[error(transparent)]
+    Credentials(#[from] CredentialError),
     /// Another caller held the delivery and did not store a run in time.
     #[error("timed out waiting for delivery {0}")]
     DeliveryBusy(String),
@@ -442,14 +525,20 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use super::*;
     use std::sync::Mutex;
 
+    use super::*;
     use crate::config::{RepoSnapshot, RunMode};
+    use crate::credentials::{
+        CredentialGate, CredentialSource, DEMO_ENV_VAR, EnvCredentialResolver, LlmSettings,
+        ProviderKind,
+    };
+    use crate::domain::FailureReason;
     use crate::llm::{Completion, LlmError, STUB_MODEL, StubLlm};
     use crate::sandbox::{DisabledSandbox, SandboxError};
 
     const RUST_FACTORY_YML: &str = include_str!("../../../docs/examples/factory.rust.yml");
+    const SENTINEL: &str = "sk-sentinel-9f3c1a7b0e4d4c8a9b2f6e1d0c7a5b34";
 
     fn issue(labels: &[&str], delivery_id: Option<&str>) -> IssueIntake {
         IssueIntake {
@@ -888,5 +977,199 @@ mod tests {
                 program: "cargo".to_owned()
             })
         );
+    }
+
+    fn gate(
+        demo_mode: bool,
+        lookup: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> CredentialGate {
+        CredentialGate::new(
+            LlmSettings {
+                kind: ProviderKind::OpenAi,
+                model: "gpt-test".to_owned(),
+                base_url: None,
+                demo_mode,
+            },
+            std::sync::Arc::new(EnvCredentialResolver::new(lookup)),
+        )
+        .expect("settings")
+    }
+
+    struct LogCapture(std::sync::Arc<Mutex<String>>);
+
+    impl std::io::Write for LogCapture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .expect("log")
+                .push_str(&String::from_utf8_lossy(buf));
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn capture_logs() -> (
+        tracing::dispatcher::DefaultGuard,
+        std::sync::Arc<Mutex<String>>,
+    ) {
+        let logs = std::sync::Arc::new(Mutex::new(String::new()));
+        let writer = std::sync::Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || LogCapture(std::sync::Arc::clone(&writer)))
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+        (guard, logs)
+    }
+
+    #[tokio::test]
+    async fn a_missing_key_fails_the_run_and_names_the_variable() {
+        let llm = CountingLlm {
+            calls: AtomicUsize::new(0),
+            fail: false,
+            yield_before_count: false,
+        };
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let lookups_for_gate = Arc::clone(&lookups);
+        let orchestrator = Orchestrator::new(llm, DisabledSandbox, FactoryConfig::default())
+            .with_credential_gate(gate(false, move |_name: &str| {
+                lookups_for_gate.fetch_add(1, Ordering::SeqCst);
+                None
+            }));
+        let opened = orchestrator
+            .open_issue(issue(&["factory"], Some("missing-key")))
+            .await
+            .expect("stored failure");
+        assert!(opened.created);
+        assert_eq!(opened.run.stage, Stage::Failed);
+        assert_eq!(
+            opened.run.failure_reason,
+            Some(FailureReason::MissingCredentials)
+        );
+        let comment = opened.run.failure_comment.expect("comment");
+        assert_eq!(
+            comment,
+            "Set FACTORY_LLM_KEY__ACME__OPENAI to this installation's language-model API key."
+        );
+        assert!(!comment.contains('\n'));
+        assert!(opened.run.plan.is_none());
+        assert_eq!(opened.run.provider_kind, Some(ProviderKind::OpenAi));
+        assert_eq!(opened.run.model.as_deref(), Some("gpt-test"));
+        assert!(opened.run.credential_source.is_none());
+        assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 0);
+        let again = orchestrator
+            .open_issue(issue(&["factory"], Some("missing-key")))
+            .await
+            .expect("replay");
+        assert!(!again.created);
+        assert_eq!(again.run.id, opened.run.id);
+        assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(lookups.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_resolved_key_is_recorded_and_absent_from_the_run_and_logs() {
+        let (_guard, logs) = capture_logs();
+        let orchestrator =
+            Orchestrator::new(StubLlm::new(), DisabledSandbox, FactoryConfig::default())
+                .with_credential_gate(gate(true, |name: &str| {
+                    (name == "FACTORY_LLM_KEY__ACME__OPENAI").then(|| SENTINEL.to_owned())
+                }));
+        let opened = orchestrator
+            .open_issue(issue(&["factory"], Some("with-key")))
+            .await
+            .expect("planned");
+        assert_eq!(opened.run.stage, Stage::Plan);
+        assert_eq!(opened.run.provider_kind, Some(ProviderKind::OpenAi));
+        assert_eq!(opened.run.model.as_deref(), Some("gpt-test"));
+        assert_eq!(
+            opened.run.credential_source,
+            Some(CredentialSource::Installation)
+        );
+        assert_eq!(
+            opened.run.plan.as_ref().map(|plan| plan.model.as_str()),
+            Some(STUB_MODEL)
+        );
+        let stored = orchestrator
+            .get(opened.run.id)
+            .await
+            .expect("get")
+            .expect("stored");
+        let record = serde_json::json!({
+            "stage": stored.stage.as_str(),
+            "provider_kind": stored.provider_kind.map(|kind| kind.as_str()),
+            "model": stored.model,
+            "credential_source": stored.credential_source.map(|source| source.as_str()),
+            "failure_reason": stored.failure_reason.map(|reason| reason.as_str()),
+            "failure_comment": stored.failure_comment,
+            "plan": stored.plan,
+            "transitions": stored.history,
+        });
+        let rendered = format!("{record} {stored:?} {}", logs.lock().expect("log"));
+        assert!(!rendered.contains(SENTINEL), "{rendered}");
+        assert!(rendered.contains("installation"));
+        assert!(rendered.contains("resolved llm credentials"));
+    }
+
+    #[tokio::test]
+    async fn a_demo_key_can_plan_and_is_marked_on_the_run() {
+        let orchestrator =
+            Orchestrator::new(StubLlm::new(), DisabledSandbox, FactoryConfig::default())
+                .with_credential_gate(gate(true, |name: &str| {
+                    (name == DEMO_ENV_VAR).then(|| SENTINEL.to_owned())
+                }));
+        let opened = orchestrator
+            .open_issue(issue(&["factory"], None))
+            .await
+            .expect("demo plan");
+        assert_eq!(opened.run.stage, Stage::Plan);
+        assert_eq!(opened.run.credential_source, Some(CredentialSource::Demo));
+        assert!(!format!("{:?}", opened.run).contains(SENTINEL));
+    }
+
+    #[tokio::test]
+    async fn an_unlabeled_issue_does_not_resolve_a_key() {
+        let lookups = Arc::new(AtomicUsize::new(0));
+        let lookups_for_gate = Arc::clone(&lookups);
+        let orchestrator =
+            Orchestrator::new(StubLlm::new(), DisabledSandbox, FactoryConfig::default())
+                .with_credential_gate(gate(false, move |_name: &str| {
+                    lookups_for_gate.fetch_add(1, Ordering::SeqCst);
+                    Some(SENTINEL.to_owned())
+                }));
+        let opened = orchestrator
+            .open_issue(issue(&["bug"], None))
+            .await
+            .expect("rejected");
+        assert_eq!(opened.run.stage, Stage::Rejected);
+        assert_eq!(lookups.load(Ordering::SeqCst), 0);
+        assert!(!format!("{:?}", opened.run).contains(SENTINEL));
+    }
+
+    #[tokio::test]
+    async fn a_provider_failure_after_a_resolved_key_stores_nothing_and_does_not_log_the_key() {
+        let (_guard, logs) = capture_logs();
+        let llm = CountingLlm {
+            calls: AtomicUsize::new(0),
+            fail: true,
+            yield_before_count: false,
+        };
+        let orchestrator = Orchestrator::new(llm, DisabledSandbox, FactoryConfig::default())
+            .with_credential_gate(gate(false, |name: &str| {
+                (name == "FACTORY_LLM_KEY__ACME__OPENAI").then(|| SENTINEL.to_owned())
+            }));
+        let error = orchestrator
+            .open_issue(issue(&["factory"], Some("boom-key")))
+            .await
+            .expect_err("provider");
+        assert_eq!(error.to_string(), "model unavailable");
+        assert!(!error.to_string().contains(SENTINEL));
+        assert!(!logs.lock().expect("log").contains(SENTINEL));
+        assert_eq!(orchestrator.run_count().await.expect("count"), 0);
     }
 }

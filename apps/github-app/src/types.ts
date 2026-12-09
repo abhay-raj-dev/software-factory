@@ -69,6 +69,16 @@ export interface RunResponse {
   delivery_id: string | null;
   plan: Plan | null;
   rejection_reason: string | null;
+  /** Configured provider. Null when the stub planner is used with no provider. */
+  provider_kind?: string | null;
+  /** Model recorded on the run. Distinct from `plan.model` when a provider is configured. */
+  model?: string | null;
+  /** `installation`, `default`, or `demo` when a key was resolved. */
+  credential_source?: string | null;
+  /** Set when the run failed before planning, for example `missing_credentials`. */
+  failure_reason?: string | null;
+  /** One-line operator comment. Names an environment variable, never a key. */
+  failure_comment?: string | null;
   transitions: TransitionRecord[];
   created_at: string;
   mode: "plan_only" | "execute";

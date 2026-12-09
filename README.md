@@ -78,6 +78,8 @@ docker-compose.yml        Local Postgres
 
 `LlmProvider` is the model port. The server wires `StubLlm`, which writes a deterministic summary and records the model id `stub-planner-v0`. The four plan steps are fixed until a provider returns structured output.
 
+Set `FACTORY_LLM_PROVIDER` when a real provider should be selected. The server then resolves a key from the environment before planning, records `provider_kind`, `model`, and `credential_source` on the run, and drops the key. The plan text is still the stub until the HTTP client exists. A missing key fails the run with `missing_credentials` and a one-line comment that names the variable to set. `FACTORY_DEMO_MODE` is separate from `FACTORY_DRY_RUN`: demo mode may use `FACTORY_DEMO_LLM_KEY` for the plan stage only.
+
 `Sandbox` is the tool port. `DisabledSandbox` refuses every command. `Orchestrator::run_tool` is the in-process seam for a later implement stage. The HTTP API does not expose it.
 
 Webhooks are verified with `@octokit/webhooks`. Comments use `@octokit/rest` with GitHub App installation auth from `@octokit/auth-app`. The decision of what to do with a label lives in `handleLabeledIssue`, which the tests call directly.
@@ -196,6 +198,13 @@ Commands outside `allowed_commands` are refused before the sandbox starts.
 | `FACTORY_STORE` | server |  | `memory` or `postgres`. Unset uses Postgres when `DATABASE_URL` is set, and refuses to start otherwise. |
 | `DATABASE_URL` | server |  | Postgres URL. Required unless `FACTORY_STORE=memory`. |
 | `FACTORY_MIGRATE_ON_START` | server | off | `true`, `1`, or `yes` applies sqlx migrations before serving. |
+| `FACTORY_LLM_PROVIDER` | server | unset | `openai`, `anthropic`, or `openai_compat`. Unset keeps the stub planner and reads no key. |
+| `FACTORY_LLM_MODEL` | server |  | Model id. Required when a provider is set. Recorded on the run. |
+| `FACTORY_LLM_BASE_URL` | server |  | Required for `openai_compat`. Optional for the other kinds. Not logged. |
+| `FACTORY_DEMO_MODE` | server | off | `true`, `1`, or `yes` allows `FACTORY_DEMO_LLM_KEY` as the last resort, for the plan stage only. |
+| `FACTORY_LLM_KEY__<OWNER>__<PROVIDER>` | server |  | Installation key. `<OWNER>` is the GitHub owner, uppercased, with other characters turned into `_`. `<PROVIDER>` is `OPENAI`, `ANTHROPIC`, or `OPENAI_COMPAT`. |
+| `FACTORY_LLM_KEY__DEFAULT__<PROVIDER>` | server |  | Used when the installation variable is unset. |
+| `FACTORY_DEMO_LLM_KEY` | server |  | Shared demo key. Ignored unless `FACTORY_DEMO_MODE` is on. Refused after the plan stage. |
 | `RUST_LOG` | server | `info` | Tracing filter |
 | `SQLX_OFFLINE` | build |  | `true` compiles `query!` from the committed `.sqlx` data and does not open a database. |
 | `GITHUB_APP_HOST` | app | `127.0.0.1` | Listen host |
@@ -255,6 +264,11 @@ Commands outside `allowed_commands` are refused before the sandbox starts.
   "agents_md": null,
   "config_error": null,
   "intake_comment": "This run is plan-only: no .github/factory.yml was found, so the sandbox was not started.",
+  "provider_kind": null,
+  "model": "stub-planner-v0",
+  "credential_source": null,
+  "failure_reason": null,
+  "failure_comment": null,
   "transitions": [
     { "from": "intake", "to": "triage", "event": "receive", "at": "2026-01-01T00:00:00Z" },
     { "from": "triage", "to": "plan", "event": "accept", "at": "2026-01-01T00:00:01Z" }
@@ -307,7 +321,7 @@ cargo sqlx prepare --workspace
 
 1. **Scaffold.** This tree. State machine, stub plan, webhook, comment, CI.
 2. **Persistence.** Runs and webhook deliveries are stored in Postgres. A delivery id is claimed once, and a stale run version does not overwrite. The event timeline is still on the run; `run_events` is a later step.
-3. **Model providers.** OpenAI-compatible and Anthropic clients behind `LlmProvider`, with the plan steps coming back as structured output.
+3. **Model providers.** Credential resolution and the provider registry are in place. The HTTP clients behind `LlmProvider` are next, and they replace the stub plan text.
 4. **Plan approval.** A comment command such as `/factory approve` applies `approve_plan` and moves the run to `Implement`.
 5. **Sandbox.** Run git, formatters, and tests in a worktree inside a container or a Dagger pipeline. The factory host stays off limits, and the HTTP API still has no tool route.
 6. **Implement.** Branch, edit, and commit from the approved plan.

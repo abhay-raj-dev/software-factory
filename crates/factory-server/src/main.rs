@@ -33,6 +33,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         store = store_name(config.store),
         migrate_on_start = config.migrate_on_start,
         sandbox = "disabled",
+        llm = llm_name(&config),
         "factory-server starting"
     );
     if config.api_token.is_none() {
@@ -67,6 +68,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+fn llm_name(config: &factory_server::ServerConfig) -> &'static str {
+    config
+        .llm
+        .as_ref()
+        .map(|settings| settings.kind.as_str())
+        .unwrap_or("stub")
 }
 
 fn store_name(store: factory_server::StoreMode) -> &'static str {

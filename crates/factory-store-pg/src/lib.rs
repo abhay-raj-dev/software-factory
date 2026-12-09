@@ -114,5 +114,15 @@ mod tests {
         assert!(!sql.contains("api_token"));
         assert!(!sql.contains("create table run_events"));
         assert!(!sql.contains("create table run_jobs"));
+
+        let credentials =
+            include_str!("../migrations/20261208150000_run_credentials.sql").to_ascii_lowercase();
+        assert!(credentials.contains("credential_source"));
+        assert!(credentials.contains("failure_comment"));
+        assert!(credentials.contains("'failed'"));
+        assert!(!credentials.contains("api_key"));
+        assert!(!credentials.contains("private_key"));
+        assert!(!credentials.contains("create table run_events"));
+        assert!(!credentials.contains("create table run_jobs"));
     }
 }

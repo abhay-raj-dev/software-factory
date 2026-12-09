@@ -19,6 +19,7 @@ fn config(token: Option<&str>) -> ServerConfig {
         store: StoreMode::Postgres,
         database_url: None,
         migrate_on_start: false,
+        llm: None,
     }
 }
 

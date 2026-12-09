@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 chrono = { workspace = true }
 jsonschema = { version = "0.65", default-features = false }
+secrecy = "0.10.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { version = "0.9", default-features = false }
@@ -22,4 +23,6 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+static_assertions = "1.1.0"
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
+tracing-subscriber = "0.3"
