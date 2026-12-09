@@ -404,7 +404,6 @@ fn validate_intake(request: CreateRunRequest) -> Result<(IssueIntake, RepoSnapsh
 
 const MAX_BRANCH_LEN: usize = 255;
 const MAX_FACTORY_YML_LEN: usize = 256 * 1024;
-const MAX_AGENTS_MD_LEN: usize = 512 * 1024;
 const MAX_READ_ERROR_LEN: usize = 500;
 const MAX_MARKERS: usize = 500;
 const MAX_MARKER_LEN: usize = 255;
@@ -421,11 +420,8 @@ fn validate_repo(repo: RepoFilesRequest) -> Result<RepoSnapshot, ApiError> {
     {
         return Err(ApiError::bad_request("factory_yml is too long"));
     }
-    if let Some(agents_md) = &repo.agents_md
-        && agents_md.len() > MAX_AGENTS_MD_LEN
-    {
-        return Err(ApiError::bad_request("agents_md is too long"));
-    }
+    // `agents_md` is advisory. The core truncates it. The 1 MiB body limit is
+    // the only size cap at this boundary.
     let factory_read_error = match repo.factory_read_error {
         Some(value) => {
             let value = value.trim();

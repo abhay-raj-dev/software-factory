@@ -62,6 +62,11 @@ async fn a_pull_request_ref_is_not_a_default_branch(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../factory-store-pg/migrations")]
+async fn a_long_agents_md_is_truncated_instead_of_rejected(pool: sqlx::PgPool) {
+    common::a_long_agents_md_is_truncated_instead_of_rejected(app(&pool, None)).await;
+}
+
+#[sqlx::test(migrations = "../factory-store-pg/migrations")]
 async fn invalid_requests_are_400(pool: sqlx::PgPool) {
     common::invalid_requests_are_400(app(&pool, None)).await;
 }

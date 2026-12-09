@@ -9,6 +9,7 @@
 //! [`authorize_command`] is the sandbox gate. Call it before [`crate::Sandbox::run`].
 //! Plan-only runs and programs outside `allowed_commands` never reach the sandbox.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -430,6 +431,466 @@ fn where_read(branch: Option<&str>) -> String {
     }
 }
 
+fn check_yaml_syntax(raw: &str) -> Result<(), ConfigFault> {
+    reject_anchors_and_aliases(raw)?;
+    reject_duplicate_keys(raw)
+}
+
+fn reject_anchors_and_aliases(raw: &str) -> Result<(), ConfigFault> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut index = 0;
+    let mut token_start = true;
+    while index < chars.len() {
+        let current = chars[index];
+        if current == '\'' || current == '"' {
+            index = skip_quoted(&chars, index);
+            token_start = false;
+            continue;
+        }
+        if current == '#' && token_start {
+            index = skip_comment(&chars, index);
+            token_start = true;
+            continue;
+        }
+        if current == '\n' || current.is_whitespace() {
+            index += 1;
+            token_start = true;
+            continue;
+        }
+        if matches!(current, '[' | ']' | '{' | '}' | ',') {
+            index += 1;
+            token_start = true;
+            continue;
+        }
+        if current == '-'
+            && token_start
+            && chars
+                .get(index + 1)
+                .is_some_and(|next| next.is_whitespace())
+        {
+            index += 1;
+            token_start = true;
+            continue;
+        }
+        if current == ':' && colon_separates_value(&chars, index) {
+            index += 1;
+            token_start = true;
+            continue;
+        }
+        if token_start && (current == '&' || current == '*') {
+            return Err(ConfigFault::new(
+                "factory.yml",
+                "YAML aliases and anchors are not allowed",
+            ));
+        }
+        token_start = false;
+        index += 1;
+    }
+    Ok(())
+}
+
+fn reject_duplicate_keys(raw: &str) -> Result<(), ConfigFault> {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut scan = KeyScan {
+        chars: &chars,
+        index: 0,
+        column: 0,
+    };
+    scan.block_mapping(0, "")
+}
+
+struct KeyScan<'a> {
+    chars: &'a [char],
+    index: usize,
+    column: usize,
+}
+
+impl KeyScan<'_> {
+    fn block_mapping(&mut self, indent: usize, path: &str) -> Result<(), ConfigFault> {
+        let mut keys = HashSet::new();
+        loop {
+            self.skip_to_content();
+            if self.done() || self.column < indent {
+                return Ok(());
+            }
+            if self.starts_list_item() {
+                return Ok(());
+            }
+            let key = self.read_key()?;
+            if key.is_empty() {
+                return Ok(());
+            }
+            if !keys.insert(key.clone()) {
+                return Err(duplicate_key(path, &key));
+            }
+            self.skip_inline_space();
+            let child = child_path(path, &key);
+            if self.peek() == Some('{') {
+                self.bump();
+                self.flow_mapping(&child)?;
+            } else if self.peek() == Some('[') {
+                self.skip_flow_collection('[', ']')?;
+            } else if self.peek() == Some('\n') || self.peek() == Some('#') || self.peek().is_none()
+            {
+                if self.nested_block_is_mapping(indent) {
+                    let nested_indent = self.column;
+                    self.block_mapping(nested_indent, &child)?;
+                } else {
+                    self.skip_indented_block(indent);
+                }
+            } else {
+                self.skip_plain(false)?;
+            }
+        }
+    }
+
+    fn flow_mapping(&mut self, path: &str) -> Result<(), ConfigFault> {
+        let mut keys = HashSet::new();
+        loop {
+            self.skip_to_content();
+            if self.done() {
+                return Ok(());
+            }
+            if self.peek() == Some('}') {
+                self.bump();
+                return Ok(());
+            }
+            let key = self.read_key()?;
+            if !keys.insert(key.clone()) {
+                return Err(duplicate_key(path, &key));
+            }
+            self.skip_inline_space();
+            let child = child_path(path, &key);
+            if self.peek() == Some('{') {
+                self.bump();
+                self.flow_mapping(&child)?;
+            } else if self.peek() == Some('[') {
+                self.skip_flow_collection('[', ']')?;
+            } else {
+                self.skip_plain(true)?;
+            }
+            self.skip_inline_space();
+            if self.peek() == Some(',') {
+                self.bump();
+            }
+        }
+    }
+
+    fn nested_block_is_mapping(&mut self, parent_indent: usize) -> bool {
+        let saved_index = self.index;
+        let saved_column = self.column;
+        self.skip_to_content();
+        let mapping = !self.done() && self.column > parent_indent && self.looks_like_key();
+        if !mapping {
+            self.index = saved_index;
+            self.column = saved_column;
+        }
+        mapping
+    }
+
+    fn looks_like_key(&self) -> bool {
+        if self.starts_list_item() {
+            return false;
+        }
+        let mut index = self.index;
+        let mut quote: Option<char> = None;
+        while index < self.chars.len() && self.chars[index] != '\n' {
+            let current = self.chars[index];
+            if let Some(mark) = quote {
+                if current == mark {
+                    quote = None;
+                }
+                index += 1;
+                continue;
+            }
+            if current == '\'' || current == '"' {
+                quote = Some(current);
+                index += 1;
+                continue;
+            }
+            if current == '#' {
+                return false;
+            }
+            if current == ':' && colon_separates_value(self.chars, index) {
+                return true;
+            }
+            index += 1;
+        }
+        false
+    }
+
+    fn read_key(&mut self) -> Result<String, ConfigFault> {
+        let mut key = String::new();
+        loop {
+            if self.done() || self.at_key_colon() {
+                if self.at_key_colon() {
+                    self.bump();
+                }
+                break;
+            }
+            let Some(current) = self.bump() else {
+                break;
+            };
+            if current == '\n' || current == '#' {
+                break;
+            }
+            if current == '\'' || current == '"' {
+                key.push_str(&self.quoted(current));
+            } else {
+                key.push(current);
+            }
+        }
+        Ok(key.trim().to_owned())
+    }
+
+    fn quoted(&mut self, mark: char) -> String {
+        let mut text = String::new();
+        if mark == '\'' {
+            while let Some(current) = self.bump() {
+                if current == '\'' {
+                    if self.peek() == Some('\'') {
+                        self.bump();
+                        text.push('\'');
+                    } else {
+                        break;
+                    }
+                } else {
+                    text.push(current);
+                }
+            }
+            return text;
+        }
+        let mut escaped = false;
+        while let Some(current) = self.bump() {
+            if escaped {
+                text.push(current);
+                escaped = false;
+                continue;
+            }
+            if current == '\\' {
+                escaped = true;
+                continue;
+            }
+            if current == '"' {
+                break;
+            }
+            text.push(current);
+        }
+        text
+    }
+
+    fn skip_plain(&mut self, flow: bool) -> Result<(), ConfigFault> {
+        loop {
+            if self.done() {
+                return Ok(());
+            }
+            let current = self.chars[self.index];
+            if current == '\'' || current == '"' {
+                self.bump();
+                let _ = self.quoted(current);
+                continue;
+            }
+            if current == '#' {
+                self.skip_comment();
+                continue;
+            }
+            if current == '{' || current == '[' {
+                let end = if current == '{' { '}' } else { ']' };
+                self.bump();
+                self.skip_flow_collection_from(end)?;
+                continue;
+            }
+            if flow && (current == ',' || current == '}' || current == ']') {
+                return Ok(());
+            }
+            if !flow && current == '\n' {
+                return Ok(());
+            }
+            self.bump();
+        }
+    }
+
+    fn skip_flow_collection(&mut self, open: char, close: char) -> Result<(), ConfigFault> {
+        if self.peek() == Some(open) {
+            self.bump();
+        }
+        self.skip_flow_collection_from(close)
+    }
+
+    fn skip_flow_collection_from(&mut self, close: char) -> Result<(), ConfigFault> {
+        let mut depth = 1;
+        while let Some(current) = self.bump() {
+            if current == '\'' || current == '"' {
+                let _ = self.quoted(current);
+                continue;
+            }
+            if current == '#' {
+                self.skip_comment();
+                continue;
+            }
+            if current == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(());
+                }
+            } else if (close == '}' && current == '{') || (close == ']' && current == '[') {
+                depth += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn skip_indented_block(&mut self, parent_indent: usize) {
+        loop {
+            let saved_index = self.index;
+            let saved_column = self.column;
+            self.skip_to_content();
+            if self.done() || self.column <= parent_indent {
+                self.index = saved_index;
+                self.column = saved_column;
+                return;
+            }
+            while self.peek().is_some_and(|current| current != '\n') {
+                if self.peek() == Some('\'') || self.peek() == Some('"') {
+                    let mark = self.bump().unwrap_or('"');
+                    let _ = self.quoted(mark);
+                } else {
+                    self.bump();
+                }
+            }
+        }
+    }
+
+    fn skip_to_content(&mut self) {
+        loop {
+            self.skip_inline_space();
+            if self.peek() == Some('#') {
+                self.skip_comment();
+            }
+            if self.peek() == Some('\n') {
+                self.bump();
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn skip_inline_space(&mut self) {
+        while self
+            .peek()
+            .is_some_and(|current| current == ' ' || current == '\t')
+        {
+            self.bump();
+        }
+    }
+
+    fn skip_comment(&mut self) {
+        while self.peek().is_some_and(|current| current != '\n') {
+            self.bump();
+        }
+    }
+
+    fn starts_list_item(&self) -> bool {
+        self.chars.get(self.index) == Some(&'-')
+            && self
+                .chars
+                .get(self.index + 1)
+                .is_some_and(|next| next.is_whitespace())
+    }
+
+    fn at_key_colon(&self) -> bool {
+        self.chars.get(self.index) == Some(&':') && colon_separates_value(self.chars, self.index)
+    }
+
+    fn peek(&self) -> Option<char> {
+        self.chars.get(self.index).copied()
+    }
+
+    fn bump(&mut self) -> Option<char> {
+        let current = self.peek()?;
+        self.index += 1;
+        if current == '\n' {
+            self.column = 0;
+        } else {
+            self.column += 1;
+        }
+        Some(current)
+    }
+
+    fn done(&self) -> bool {
+        self.index >= self.chars.len()
+    }
+}
+
+fn duplicate_key(path: &str, key: &str) -> ConfigFault {
+    let name = if path.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{path}.{key}")
+    };
+    ConfigFault::new(name, format!("mapping key `{key}` is duplicated"))
+}
+
+fn child_path(path: &str, key: &str) -> String {
+    if path.is_empty() {
+        key.to_owned()
+    } else {
+        format!("{path}.{key}")
+    }
+}
+
+fn skip_quoted(chars: &[char], start: usize) -> usize {
+    let mark = chars[start];
+    let mut index = start + 1;
+    if mark == '\'' {
+        while index < chars.len() {
+            if chars[index] == '\'' {
+                if chars.get(index + 1) == Some(&'\'') {
+                    index += 2;
+                    continue;
+                }
+                return index + 1;
+            }
+            index += 1;
+        }
+        return index;
+    }
+    let mut escaped = false;
+    while index < chars.len() {
+        let current = chars[index];
+        index += 1;
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if current == '\\' {
+            escaped = true;
+            continue;
+        }
+        if current == '"' {
+            break;
+        }
+    }
+    index
+}
+
+fn skip_comment(chars: &[char], start: usize) -> usize {
+    let mut index = start;
+    while index < chars.len() && chars[index] != '\n' {
+        index += 1;
+    }
+    index
+}
+
+fn colon_separates_value(chars: &[char], index: usize) -> bool {
+    match chars.get(index + 1) {
+        None => true,
+        Some(next) if next.is_whitespace() => true,
+        Some(',' | ']' | '}' | '#') => true,
+        _ => false,
+    }
+}
+
 fn parse_factory_yml(raw: &str) -> Result<RepoConfig, ConfigFault> {
     if raw.len() > FACTORY_YML_MAX_BYTES {
         return Err(ConfigFault::new(
@@ -437,12 +898,7 @@ fn parse_factory_yml(raw: &str) -> Result<RepoConfig, ConfigFault> {
             format!("file is larger than {FACTORY_YML_MAX_BYTES} bytes"),
         ));
     }
-    if raw.contains('&') {
-        return Err(ConfigFault::new(
-            "factory.yml",
-            "YAML aliases and anchors are not allowed",
-        ));
-    }
+    check_yaml_syntax(raw)?;
     let value: Value = serde_yaml::from_str(raw).map_err(|error| {
         ConfigFault::new(
             "factory.yml",
@@ -1060,6 +1516,61 @@ paths:
         let fault = invalid(&snapshot(Some("version: &a 1\n"), &[]));
         assert_eq!(fault.key, "factory.yml");
         assert!(fault.message.contains("aliases"));
+        let alias = format!("{RUST_EXAMPLE}value: *a\n");
+        let fault = invalid(&snapshot(Some(&alias), &[]));
+        assert_eq!(fault.key, "factory.yml");
+    }
+
+    #[test]
+    fn an_ampersand_in_a_comment_or_a_quote_is_not_an_anchor() {
+        let yaml = r#"
+# R&D setup
+version: 1
+image: "rust:1.85"
+test:
+  - cargo test
+allowed_commands:
+  - cargo
+"#;
+        let config = ready(&snapshot(Some(yaml), &[])).config.expect("config");
+        assert_eq!(config.image, "rust:1.85");
+    }
+
+    #[test]
+    fn a_duplicated_mapping_key_is_rejected_in_either_order() {
+        for yaml in [
+            "version: 1\nversion: 2\nimage: rust:1.85\ntest: [\"cargo test\"]\nallowed_commands: [\"cargo\"]\n",
+            "version: 2\nversion: 1\nimage: rust:1.85\ntest: [\"cargo test\"]\nallowed_commands: [\"cargo\"]\n",
+        ] {
+            let fault = invalid(&snapshot(Some(yaml), &[]));
+            assert_eq!(fault.key, "version");
+            assert!(fault.message.contains("duplicated"));
+        }
+        let yaml = r#"
+version: 1
+image: rust:1.85
+test: ["cargo test"]
+allowed_commands: ["cargo"]
+limits: { command_timeout: 10m, command_timeout: 1m }
+"#;
+        let fault = invalid(&snapshot(Some(yaml), &[]));
+        assert_eq!(fault.key, "limits.command_timeout");
+    }
+
+    #[test]
+    fn flow_style_limits_still_resolve() {
+        let yaml = r#"
+version: 1
+image: rust:1.85
+setup: ["cargo fetch"]
+test: ["cargo test --workspace"]
+allowed_commands: ["cargo"]
+limits: { max_test_attempts: 3, command_timeout: 10m, run_timeout: 45m }
+paths: { deny: [".github/workflows/**", "**/*.pem"] }
+"#;
+        let config = ready(&snapshot(Some(yaml), &[])).config.expect("config");
+        assert_eq!(config.limits.command_timeout_seconds, 600);
+        assert_eq!(config.test[0].program, "cargo");
     }
 
     #[test]
