@@ -63,6 +63,11 @@ async fn a_pull_request_ref_is_not_a_default_branch() {
 }
 
 #[tokio::test]
+async fn a_long_agents_md_is_truncated_instead_of_rejected() {
+    common::a_long_agents_md_is_truncated_instead_of_rejected(app(None)).await;
+}
+
+#[tokio::test]
 async fn invalid_requests_are_400() {
     common::invalid_requests_are_400(app(None)).await;
 }

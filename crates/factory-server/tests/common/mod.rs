@@ -227,6 +227,23 @@ pub async fn a_valid_factory_yml_is_executable(router: axum::Router) {
     assert_eq!(allowed[0], "cargo");
 }
 
+pub async fn a_long_agents_md_is_truncated_instead_of_rejected(router: axum::Router) {
+    let mut body = sample_issue(&["factory"], Some("long-agents"));
+    body["repo"] = json!({
+        "default_branch": "main",
+        "factory_yml": null,
+        "agents_md": "a".repeat(600_000),
+        "markers": ["Cargo.toml"]
+    });
+    let (status, body, _) = call(router, post_run(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["stage"], "plan");
+    assert_eq!(body["mode"], "plan_only");
+    let agents = body["agents_md"].as_str().expect("agents");
+    assert!(agents.contains("[AGENTS.md truncated]"));
+    assert!(agents.len() < 40_000);
+}
+
 pub async fn a_pull_request_ref_is_not_a_default_branch(router: axum::Router) {
     let mut body = sample_issue(&["factory"], None);
     body["repo"] = json!({
