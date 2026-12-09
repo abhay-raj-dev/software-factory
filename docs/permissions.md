@@ -2,7 +2,7 @@
 
 Software Factory registers its GitHub App from [`apps/github-app/app.yml`](../apps/github-app/app.yml). These tables are the grant. The same permission and event tables are in the README, beside the install commands. CI fails if `app.yml`, this file, or the README tables disagree.
 
-`write` includes read. GitHub has no separate read-and-write level. The manifest is the ceiling: installation tokens minted for a run are narrowed further (#10). Only the TypeScript GitHub App holds the private key (#18, D5). The Rust core never sees it.
+`write` includes read. GitHub has no separate read-and-write level. The manifest is the ceiling: installation tokens minted for a run are narrowed further (#10). Only the TypeScript GitHub App holds the private key (#18, D5). Setup writes it to `apps/github-app/github-app.pem`. The repository `.env` stores the path (`GITHUB_APP_PRIVATE_KEY_PATH`), which is what the app reads. The Rust core loads that `.env` and does not receive the key.
 
 The app is private (`public: false`). Install it on the user or organization that owns it. Setup does not request a user OAuth callback. v1 uses installation tokens only.
 

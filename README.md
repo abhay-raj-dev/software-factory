@@ -154,7 +154,7 @@ The demo signs `apps/github-app/fixtures/issues.labeled.json` with `GITHUB_WEBHO
 
 Do this when you want the comment to land on a real issue. Until then, dry-run is enough.
 
-The manifest in [`apps/github-app/app.yml`](apps/github-app/app.yml) is the grant. Setup registers that grant, then writes `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, and `GITHUB_APP_PRIVATE_KEY` into `.env`. `FACTORY_DRY_RUN` stays as it was, so a new app does not post comments until you turn dry-run off. The private key stays with the TypeScript app.
+The manifest in [`apps/github-app/app.yml`](apps/github-app/app.yml) is the grant. Setup registers that grant, then writes `GITHUB_APP_ID`, `GITHUB_WEBHOOK_SECRET`, and `GITHUB_APP_PRIVATE_KEY_PATH` into the repository `.env`. The private key itself goes to `apps/github-app/github-app.pem`. The Rust core loads the repository `.env` and does not receive the key. `FACTORY_DRY_RUN` stays as it was, so a new app does not post comments until you turn dry-run off.
 
 ```bash
 git clone https://github.com/abhay-raj-dev/software-factory.git
@@ -220,8 +220,8 @@ Commands outside `allowed_commands` are refused before the sandbox starts.
 | `FACTORY_API_URL` | app | `http://127.0.0.1:8080` | Core origin |
 | `FACTORY_DRY_RUN` | app | `true` when app id or key is missing | Print the comment instead of posting it |
 | `GITHUB_APP_ID` | app | empty | App id written by `npm run setup`. Required when dry-run is false. |
-| `GITHUB_APP_PRIVATE_KEY_PATH` | app | empty | PEM file. Relative paths use the app working directory, `apps/github-app`. |
-| `GITHUB_APP_PRIVATE_KEY` | app | empty | Inline PEM written by `npm run setup`. Used instead of the path when set. |
+| `GITHUB_APP_PRIVATE_KEY_PATH` | app | empty | PEM path relative to `apps/github-app`. `npm run setup` writes `github-app.pem` and sets this. The key is not in this file. |
+| `GITHUB_APP_PRIVATE_KEY` | app | empty | Inline PEM. Setup does not set this, so the Rust core never loads the key. Used instead of the path when set. |
 
 `/health` on the core stays open when the token is set. `/v1/runs` returns `401` without `Authorization: Bearer <token>`.
 

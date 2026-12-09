@@ -5,12 +5,13 @@ import {
   assertOrgSlug,
   buildRegistrationManifest,
   githubRegistrationAction,
+  GITHUB_APP_NAME_MAX,
   REFUSED_PERMISSIONS,
   type AppManifest,
   type RegistrationManifest,
 } from "./manifest.js";
 import { parseConversionResponse, type AppCredentials } from "./setup-env.js";
-import { SetupError } from "./setup-error.js";
+import { isRecord, SetupError } from "./setup-error.js";
 
 export interface SetupPrefill {
   webhookUrl?: string;
@@ -21,6 +22,8 @@ export interface SetupPrefill {
 export interface SetupHttpDeps {
   manifest: AppManifest;
   state: string;
+  /** Loopback port this server is bound to. `Host` must be `127.0.0.1` on that port. */
+  port: number;
   redirectUrl: string;
   prefill: SetupPrefill;
   fetch: typeof fetch;
@@ -53,7 +56,7 @@ export function createSetupHandler(
   };
 }
 
-export function renderIndexPage(manifest: AppManifest, prefill: SetupPrefill): string {
+export function renderIndexPage(manifest: AppManifest, prefill: SetupPrefill, state: string): string {
   const name = prefill.name?.trim() || manifest.name;
   const org = prefill.org ?? "";
   const webhook = prefill.webhookUrl ?? "";
@@ -86,7 +89,7 @@ export function renderIndexPage(manifest: AppManifest, prefill: SetupPrefill): s
 </head>
 <body>
   <h1>Register a GitHub App</h1>
-  <p>This registers the grant in <code>apps/github-app/app.yml</code> on the account you choose. The private key stays in the TypeScript app's <code>.env</code>.</p>
+  <p>This registers the grant in <code>apps/github-app/app.yml</code> on the account you choose. The private key is written to <code>apps/github-app/github-app.pem</code>. The Rust core does not receive it.</p>
   <h2>Permissions</h2>
   <ul>${permissionRows}</ul>
   <h2>Events</h2>
@@ -94,7 +97,8 @@ export function renderIndexPage(manifest: AppManifest, prefill: SetupPrefill): s
   <p>Not requested: ${refused}.</p>
   <form method="post" action="/register">
     <label for="name">App name</label>
-    <input id="name" name="name" type="text" required maxlength="80" value="${escapeHtml(name)}">
+    <input type="hidden" name="state" value="${escapeHtml(state)}">
+    <input id="name" name="name" type="text" required maxlength="${GITHUB_APP_NAME_MAX}" value="${escapeHtml(name)}">
     <label for="webhook_url">Webhook URL</label>
     <input id="webhook_url" name="webhook_url" type="url" required placeholder="https://smee.io/CHANNEL" value="${escapeHtml(webhook)}">
     <p>GitHub must be able to reach this URL. For a laptop, open <a href="https://smee.io">smee.io</a>, start a channel, and paste it here.</p>
@@ -112,7 +116,7 @@ export function renderIndexPage(manifest: AppManifest, prefill: SetupPrefill): s
 }
 
 export function renderForwardPage(action: string, manifest: RegistrationManifest): string {
-  const payload = escapeHtml(JSON.stringify(manifest).replaceAll("<", "\\u003c"));
+  const payload = escapeHtml(JSON.stringify(manifest));
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -145,8 +149,8 @@ export function renderSuccessPage(credentials: AppCredentials): string {
   <title>GitHub App registered</title>
 </head>
 <body>
-  <h1>Credentials written to .env</h1>
-  <p>GitHub App ID <code>${escapeHtml(credentials.appId)}</code>. The private key and webhook secret are in the repository <code>.env</code>. Dry-run was left unchanged.</p>
+  <h1>Credentials saved</h1>
+  <p>GitHub App ID <code>${escapeHtml(credentials.appId)}</code>. The private key is in <code>apps/github-app/github-app.pem</code>. The repository <code>.env</code> has the app id, the webhook secret, and the key path. Dry-run was left unchanged.</p>
   <ul>${links}</ul>
   <p>You can close this tab and stop the setup command.</p>
 </body>
@@ -179,9 +183,10 @@ async function route(
   deps: SetupHttpDeps,
   pending: PendingRegistration,
 ): Promise<void> {
+  assertLocalRequest(req, deps.port);
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   if ((req.method === "GET" || req.method === "HEAD") && (url.pathname === "/" || url.pathname === "/setup")) {
-    send(res, 200, renderIndexPage(deps.manifest, deps.prefill), "text/html");
+    send(res, 200, renderIndexPage(deps.manifest, deps.prefill, deps.state), "text/html");
     return;
   }
   if (req.method === "POST" && url.pathname === "/register") {
@@ -202,6 +207,9 @@ async function readRegistration(
 ): Promise<{ action: string; manifest: RegistrationManifest }> {
   const body = await readBody(req, 16 * 1024);
   const params = new URLSearchParams(body);
+  if (!statesMatch(deps.state, params.get("state") ?? "")) {
+    throw new SetupError("setup state did not match. Run setup again.");
+  }
   const account = params.get("account") ?? "user";
   const org = account === "org" ? assertOrgSlug(params.get("org") ?? "") : undefined;
   if (account !== "user" && account !== "org") {
@@ -235,7 +243,14 @@ async function completeRegistration(
   pending.finished = true;
   try {
     const credentials = await exchangeCode(deps, code);
-    deps.writeEnv(credentials);
+    try {
+      deps.writeEnv(credentials);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "could not write credentials";
+      throw new SetupError(
+        `GitHub created the app, but saving credentials failed (${detail}). Delete that app, or generate a new private key from its settings page, then run setup again.`,
+      );
+    }
     send(res, 200, renderSuccessPage(credentials), "text/html", () => {
       deps.onDone?.(null);
     });
@@ -294,6 +309,15 @@ function githubErrorMessage(text: string): string {
   return "request rejected";
 }
 
+function assertLocalRequest(req: IncomingMessage, port: number): void {
+  if (req.headers.host !== `127.0.0.1:${port}`) {
+    throw new SetupError("setup only accepts requests to 127.0.0.1");
+  }
+  if (req.headers["sec-fetch-site"] === "cross-site") {
+    throw new SetupError("cross-site setup requests are refused");
+  }
+}
+
 function statesMatch(expected: string, received: string): boolean {
   const left = Buffer.from(expected);
   const right = Buffer.from(received);
@@ -307,21 +331,31 @@ function readBody(req: IncomingMessage, limit: number): Promise<string> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let failed = false;
     req.on("data", (chunk: Buffer | string) => {
+      if (failed) {
+        return;
+      }
       const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       total += buf.length;
       if (total > limit) {
+        failed = true;
+        req.pause();
         reject(new SetupError("request body is too large"));
-        req.destroy();
         return;
       }
       chunks.push(buf);
     });
     req.on("end", () => {
-      resolve(Buffer.concat(chunks).toString("utf8"));
+      if (!failed) {
+        resolve(Buffer.concat(chunks).toString("utf8"));
+      }
     });
     req.on("error", () => {
-      reject(new SetupError("could not read the request body"));
+      if (!failed) {
+        failed = true;
+        reject(new SetupError("could not read the request body"));
+      }
     });
   });
 }
@@ -349,6 +383,3 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;");
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}

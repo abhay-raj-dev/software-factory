@@ -1,13 +1,14 @@
 import { SetupError } from "./setup-error.js";
 
-export interface SetupArgs {
-  port: number;
-  webhookUrl?: string;
-  org?: string;
-  name?: string;
-}
+export type SetupArgs =
+  | { help: true }
+  | { help: false; port: number; webhookUrl?: string; org?: string; name?: string };
 
 export function parseSetupArgs(argv: readonly string[]): SetupArgs {
+  if (argv.includes("--help") || argv.includes("-h")) {
+    return { help: true };
+  }
+
   let port = 8787;
   let webhookUrl: string | undefined;
   let org: string | undefined;
@@ -15,9 +16,6 @@ export function parseSetupArgs(argv: readonly string[]): SetupArgs {
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--help" || arg === "-h") {
-      throw new SetupError("help");
-    }
     if (arg === "--port") {
       port = readPort(takeValue(argv, index, "--port"));
       index += 1;
@@ -41,7 +39,17 @@ export function parseSetupArgs(argv: readonly string[]): SetupArgs {
     throw new SetupError(`unknown argument ${arg ?? ""}. Pass --help for usage.`);
   }
 
-  return { port, webhookUrl, org, name };
+  const args: SetupArgs = { help: false, port };
+  if (webhookUrl !== undefined) {
+    args.webhookUrl = webhookUrl;
+  }
+  if (org !== undefined) {
+    args.org = org;
+  }
+  if (name !== undefined) {
+    args.name = name;
+  }
+  return args;
 }
 
 export const SETUP_HELP = `Register a least-privilege Software Factory GitHub App and write .env.
@@ -58,7 +66,8 @@ Options:
 
 Open the printed URL, confirm the permissions, and finish on GitHub.
 The command writes GITHUB_APP_ID, GITHUB_WEBHOOK_SECRET, and
-GITHUB_APP_PRIVATE_KEY into the repository .env. FACTORY_DRY_RUN is left as it is.
+GITHUB_APP_PRIVATE_KEY_PATH into the repository .env, and the private key
+to apps/github-app/github-app.pem. FACTORY_DRY_RUN is left as it is.
 `;
 
 function takeValue(argv: readonly string[], index: number, flag: string): string {

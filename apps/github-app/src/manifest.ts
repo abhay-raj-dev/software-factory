@@ -1,4 +1,6 @@
-import { SetupError } from "./setup-error.js";
+import { parseDocument } from "yaml";
+
+import { isRecord, SetupError } from "./setup-error.js";
 
 export class ManifestError extends Error {
   constructor(message: string) {
@@ -9,6 +11,9 @@ export class ManifestError extends Error {
 
 /** Repository permissions the v1 manifest must not request. */
 export const REFUSED_PERMISSIONS = ["actions", "administration", "secrets", "workflows"] as const;
+
+/** GitHub rejects an app name longer than this. */
+export const GITHUB_APP_NAME_MAX = 34;
 
 export type PermissionAccess = "read" | "write";
 
@@ -42,29 +47,36 @@ const MANIFEST_FIELDS = new Set([
 ]);
 
 /**
- * Parse `app.yml`. Unknown fields, inline comments, and deeper nesting throw
- * so a new permission cannot hide in a shape this parser skips.
+ * Parse `app.yml`. Unknown fields throw so a new permission cannot hide
+ * outside `default_permissions`.
  */
-export function parseAppManifest(yaml: string): AppManifest {
-  const doc = parseYamlDocument(yaml);
-  for (const key of Object.keys(doc)) {
+export function parseAppManifest(text: string): AppManifest {
+  const document = parseDocument(text, { uniqueKeys: true, strict: true });
+  if (document.errors.length > 0) {
+    throw new ManifestError(document.errors.map((error) => error.message).join("; "));
+  }
+  const parsed: unknown = document.toJS();
+  if (!isRecord(parsed)) {
+    throw new ManifestError("manifest must be a map");
+  }
+  for (const key of Object.keys(parsed)) {
     if (!MANIFEST_FIELDS.has(key)) {
       throw new ManifestError(`unexpected manifest field ${key}`);
     }
   }
 
-  const name = requiredString(doc, "name");
-  const description = requiredString(doc, "description");
-  const url = requiredString(doc, "url");
+  const name = requiredString(parsed, "name");
+  const description = requiredString(parsed, "description");
+  const url = requiredString(parsed, "url");
   if (!url.startsWith("https://")) {
     throw new ManifestError("url must be an https URL");
   }
-  if (typeof doc.public !== "boolean") {
+  if (typeof parsed.public !== "boolean") {
     throw new ManifestError("public must be true or false");
   }
-  const permissions = readPermissions(doc.default_permissions);
-  const events = readEvents(doc.default_events);
-  return { name, description, url, public: doc.public, permissions, events };
+  const permissions = readPermissions(parsed.default_permissions);
+  const events = readEvents(parsed.default_events);
+  return { name, description, url, public: parsed.public, permissions, events };
 }
 
 export function assertNoRefusedPermissions(manifest: AppManifest): void {
@@ -89,7 +101,7 @@ export function buildRegistrationManifest(
   assertRegistrationPolicy(manifest);
   const name = (input.name ?? manifest.name).trim();
   if (!isAppName(name)) {
-    throw new SetupError("app name must be 1 to 80 characters without control characters");
+    throw new SetupError(`app name must be 1 to ${GITHUB_APP_NAME_MAX} characters without control characters`);
   }
   return {
     name,
@@ -190,7 +202,7 @@ export function assertLoopbackRedirect(raw: string): string {
 }
 
 function isAppName(name: string): boolean {
-  if (name.length < 1 || name.length > 80) {
+  if (name.length < 1 || name.length > GITHUB_APP_NAME_MAX) {
     return false;
   }
   for (const char of name) {
@@ -202,7 +214,7 @@ function isAppName(name: string): boolean {
   return true;
 }
 
-function requiredString(doc: Readonly<Record<string, YamlValue>>, key: string): string {
+function requiredString(doc: Readonly<Record<string, unknown>>, key: string): string {
   const value = doc[key];
   if (typeof value !== "string" || value.trim() === "") {
     throw new ManifestError(`${key} must be a string`);
@@ -210,8 +222,8 @@ function requiredString(doc: Readonly<Record<string, YamlValue>>, key: string): 
   return value.trim();
 }
 
-function readPermissions(value: YamlValue | undefined): Record<string, PermissionAccess> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+function readPermissions(value: unknown): Record<string, PermissionAccess> {
+  if (!isRecord(value)) {
     throw new ManifestError("default_permissions must be a map");
   }
   const permissions: Record<string, PermissionAccess> = {};
@@ -230,7 +242,7 @@ function readPermissions(value: YamlValue | undefined): Record<string, Permissio
   return permissions;
 }
 
-function readEvents(value: YamlValue | undefined): string[] {
+function readEvents(value: unknown): string[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new ManifestError("default_events must be a non-empty list");
   }
@@ -247,164 +259,3 @@ function readEvents(value: YamlValue | undefined): string[] {
   return events;
 }
 
-type YamlValue = string | boolean | YamlValue[] | { [key: string]: YamlValue };
-
-function parseYamlDocument(yaml: string): Record<string, YamlValue> {
-  const lines = yaml.split(/\r?\n/);
-  let index = 0;
-  const doc = parseMap(lines, 0, () => index, (next) => {
-    index = next;
-  });
-  while (index < lines.length) {
-    const line = lines[index] ?? "";
-    if (line.trim() !== "" && !line.trimStart().startsWith("#")) {
-      throw new ManifestError(`unexpected trailing content on line ${index + 1}`);
-    }
-    index += 1;
-  }
-  return doc;
-}
-
-function parseMap(
-  lines: readonly string[],
-  indent: number,
-  getIndex: () => number,
-  setIndex: (value: number) => void,
-): Record<string, YamlValue> {
-  const result: Record<string, YamlValue> = {};
-  while (getIndex() < lines.length) {
-    const current = getIndex();
-    const line = lines[current] ?? "";
-    if (isIgnorable(line)) {
-      setIndex(current + 1);
-      continue;
-    }
-    const found = leadingSpaces(line, current);
-    if (found < indent) {
-      break;
-    }
-    if (found !== indent) {
-      throw new ManifestError(`unexpected indent on line ${current + 1}`);
-    }
-    const trimmed = line.trim();
-    if (trimmed.startsWith("- ")) {
-      throw new ManifestError(`expected a key on line ${current + 1}`);
-    }
-    const colon = trimmed.indexOf(":");
-    if (colon <= 0) {
-      throw new ManifestError(`expected key: value on line ${current + 1}`);
-    }
-    const key = trimmed.slice(0, colon).trim();
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      throw new ManifestError(`invalid key on line ${current + 1}`);
-    }
-    if (Object.hasOwn(result, key)) {
-      throw new ManifestError(`duplicate key ${key}`);
-    }
-    const rawValue = trimmed.slice(colon + 1).trim();
-    if (rawValue.includes(" #")) {
-      throw new ManifestError(`inline comments are not supported (line ${current + 1})`);
-    }
-    if (rawValue === "") {
-      setIndex(current + 1);
-      result[key] = parseNested(lines, indent + 2, getIndex, setIndex, current);
-      continue;
-    }
-    result[key] = parseScalar(rawValue, current);
-    setIndex(current + 1);
-  }
-  return result;
-}
-
-function parseNested(
-  lines: readonly string[],
-  indent: number,
-  getIndex: () => number,
-  setIndex: (value: number) => void,
-  parentLine: number,
-): YamlValue {
-  let look = getIndex();
-  while (look < lines.length && isIgnorable(lines[look] ?? "")) {
-    look += 1;
-  }
-  if (look >= lines.length) {
-    throw new ManifestError(`expected a nested value after line ${parentLine + 1}`);
-  }
-  const next = lines[look] ?? "";
-  if (leadingSpaces(next, look) !== indent) {
-    throw new ManifestError(`expected indent of ${indent} on line ${look + 1}`);
-  }
-  if (next.trim().startsWith("- ")) {
-    return parseList(lines, indent, getIndex, setIndex);
-  }
-  return parseMap(lines, indent, getIndex, setIndex);
-}
-
-function parseList(
-  lines: readonly string[],
-  indent: number,
-  getIndex: () => number,
-  setIndex: (value: number) => void,
-): YamlValue[] {
-  const items: YamlValue[] = [];
-  while (getIndex() < lines.length) {
-    const current = getIndex();
-    const line = lines[current] ?? "";
-    if (isIgnorable(line)) {
-      setIndex(current + 1);
-      continue;
-    }
-    const found = leadingSpaces(line, current);
-    if (found < indent) {
-      break;
-    }
-    if (found !== indent || !line.trim().startsWith("- ")) {
-      throw new ManifestError(`expected a list item on line ${current + 1}`);
-    }
-    const raw = line.trim().slice(2).trim();
-    if (raw === "" || raw.startsWith("- ")) {
-      throw new ManifestError(`nested lists are not supported (line ${current + 1})`);
-    }
-    items.push(parseScalar(raw, current));
-    setIndex(current + 1);
-  }
-  if (items.length === 0) {
-    throw new ManifestError("expected at least one list item");
-  }
-  return items;
-}
-
-function parseScalar(raw: string, lineIndex: number): string | boolean {
-  if (raw === "true") {
-    return true;
-  }
-  if (raw === "false") {
-    return false;
-  }
-  if (raw === "null" || raw === "~" || raw === "|" || raw === ">") {
-    throw new ManifestError(`unsupported scalar on line ${lineIndex + 1}`);
-  }
-  if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
-    return raw.slice(1, -1).replaceAll('\\"', '"').replaceAll("\\\\", "\\");
-  }
-  if (raw.startsWith("'") || raw.startsWith('"')) {
-    throw new ManifestError(`unterminated string on line ${lineIndex + 1}`);
-  }
-  return raw;
-}
-
-function isIgnorable(line: string): boolean {
-  const trimmed = line.trim();
-  return trimmed === "" || trimmed.startsWith("#");
-}
-
-function leadingSpaces(line: string, lineIndex: number): number {
-  if (line.includes("\t")) {
-    throw new ManifestError(`tabs are not allowed (line ${lineIndex + 1})`);
-  }
-  let count = 0;
-  while (line[count] === " ") {
-    count += 1;
-  }
-  return count;
-}

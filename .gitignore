@@ -7,7 +7,7 @@ dist/
 coverage/
 
 .env
-.env.setup.tmp
+*.setup.tmp
 *.pem
 
 .DS_Store

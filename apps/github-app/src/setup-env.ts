@@ -1,7 +1,7 @@
 import { chmodSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 
 import { grantsMatch, type AppManifest } from "./manifest.js";
-import { SetupError } from "./setup-error.js";
+import { isRecord, SetupError } from "./setup-error.js";
 
 export interface AppCredentials {
   appId: string;
@@ -11,9 +11,25 @@ export interface AppCredentials {
   slug: string;
 }
 
-const MANAGED_KEYS = ["GITHUB_APP_ID", "GITHUB_WEBHOOK_SECRET", "GITHUB_APP_PRIVATE_KEY"] as const;
+/**
+ * PEM file name relative to `apps/github-app`, which is the app's working
+ * directory. The repository `.env` stores this path, not the key. The Rust
+ * core loads that `.env` and must not receive the key (D5).
+ */
+export const APP_PRIVATE_KEY_FILENAME = "github-app.pem";
 
-type ManagedKey = (typeof MANAGED_KEYS)[number];
+export interface EnvUpdate {
+  appId: string;
+  webhookSecret: string;
+  privateKeyPath: string;
+}
+
+const WRITTEN_KEYS = ["GITHUB_APP_ID", "GITHUB_WEBHOOK_SECRET", "GITHUB_APP_PRIVATE_KEY_PATH"] as const;
+
+/** Dropped from the root `.env` so a previous inline key cannot linger. */
+const STRIPPED_KEYS = ["GITHUB_APP_PRIVATE_KEY"] as const;
+
+const MANAGED_KEYS = new Set<string>([...WRITTEN_KEYS, ...STRIPPED_KEYS]);
 
 /**
  * Credentials produced by the manifest exchange, checked against `app.yml`
@@ -48,48 +64,50 @@ export function parseConversionResponse(body: unknown, expected: AppManifest): A
   };
 }
 
-/** Merge the App id, webhook secret, and PEM into a .env file. Other keys stay put. */
-export function renderEnvFile(existing: string | null, example: string, credentials: AppCredentials): string {
+/**
+ * Merge the app id, webhook secret, and private-key path into a `.env` file.
+ * A previous inline `GITHUB_APP_PRIVATE_KEY`, including a quoted value that
+ * spans lines, is removed. Other keys stay put.
+ */
+export function renderEnvFile(existing: string | null, example: string, update: EnvUpdate): string {
   const base = existing ?? example;
   if (base.trim() === "") {
     throw new SetupError("missing .env.example; cannot write .env");
   }
-  const seen = new Set<ManagedKey>();
+  const privateKeyPath = assertKeyPath(update.privateKeyPath);
   const lines = base.split(/\r?\n/);
   const body = base.endsWith("\n") ? lines.slice(0, -1) : lines;
-  const next = body.map((line) => {
+  const kept: string[] = [];
+  for (let index = 0; index < body.length; index += 1) {
+    const line = body[index] ?? "";
     const key = assignmentKey(line);
-    if (!isManagedKey(key)) {
-      return line;
+    if (key !== undefined && MANAGED_KEYS.has(key)) {
+      index += quotedContinuationLines(line, body, index + 1);
+      continue;
     }
-    seen.add(key);
-    return `${key}=${formatValue(key, credentials)}`;
-  });
-  for (const key of MANAGED_KEYS) {
-    if (!seen.has(key)) {
-      next.push(`${key}=${formatValue(key, credentials)}`);
-    }
+    kept.push(line);
   }
-  return `${next.join("\n")}\n`;
+  kept.push(`GITHUB_APP_ID=${update.appId}`);
+  kept.push(`GITHUB_WEBHOOK_SECRET=${quoteEnv(update.webhookSecret)}`);
+  kept.push(`GITHUB_APP_PRIVATE_KEY_PATH=${privateKeyPath}`);
+  return `${kept.join("\n")}\n`;
 }
 
-export function writeEnvFile(envPath: string, examplePath: string, credentials: AppCredentials): void {
+export function writeEnvFile(
+  envPath: string,
+  examplePath: string,
+  pemPath: string,
+  credentials: AppCredentials,
+): void {
+  writePrivateKey(pemPath, credentials.privateKey);
   const existing = fileText(envPath);
   const example = existing === null ? readFileSync(examplePath, "utf8") : "";
-  const next = renderEnvFile(existing, example, credentials);
-  const tmp = `${envPath}.setup.tmp`;
-  try {
-    writeFileSync(tmp, next, { mode: 0o600 });
-    renameSync(tmp, envPath);
-    chmodSync(envPath, 0o600);
-  } catch (error) {
-    try {
-      unlinkSync(tmp);
-    } catch {
-      // The temp file may not exist if the write itself failed.
-    }
-    throw error;
-  }
+  const next = renderEnvFile(existing, example, {
+    appId: credentials.appId,
+    webhookSecret: credentials.webhookSecret,
+    privateKeyPath: APP_PRIVATE_KEY_FILENAME,
+  });
+  writeAtomic(envPath, next);
 }
 
 /**
@@ -111,14 +129,33 @@ export function quoteEnv(value: string): string {
   );
 }
 
-function formatValue(key: ManagedKey, credentials: AppCredentials): string {
-  if (key === "GITHUB_APP_ID") {
-    return credentials.appId;
+function assertKeyPath(value: string): string {
+  if (value !== APP_PRIVATE_KEY_FILENAME) {
+    throw new SetupError("private key path must be github-app.pem");
   }
-  if (key === "GITHUB_WEBHOOK_SECRET") {
-    return quoteEnv(credentials.webhookSecret);
+  return value;
+}
+
+/**
+ * How many lines after `first` belong to its quoted value.
+ * A quote that opens and does not close on the assignment line runs until
+ * the line that contains the closing quote.
+ */
+function quotedContinuationLines(first: string, lines: readonly string[], start: number): number {
+  const eq = first.indexOf("=");
+  const value = eq < 0 ? "" : first.slice(eq + 1).trimStart();
+  const quote = value[0];
+  if ((quote !== "'" && quote !== '"') || value.slice(1).includes(quote)) {
+    return 0;
   }
-  return quoteEnv(credentials.privateKey);
+  let skipped = 0;
+  for (let index = start; index < lines.length; index += 1) {
+    skipped += 1;
+    if ((lines[index] ?? "").includes(quote)) {
+      return skipped;
+    }
+  }
+  return skipped;
 }
 
 function assignmentKey(line: string): string | undefined {
@@ -126,8 +163,25 @@ function assignmentKey(line: string): string | undefined {
   return match?.[1];
 }
 
-function isManagedKey(key: string | undefined): key is ManagedKey {
-  return MANAGED_KEYS.some((candidate) => candidate === key);
+function writePrivateKey(pemPath: string, pem: string): void {
+  const text = pem.endsWith("\n") ? pem : `${pem}\n`;
+  writeAtomic(pemPath, text);
+}
+
+function writeAtomic(path: string, contents: string): void {
+  const tmp = `${path}.setup.tmp`;
+  try {
+    writeFileSync(tmp, contents, { mode: 0o600 });
+    renameSync(tmp, path);
+    chmodSync(path, 0o600);
+  } catch (error) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // The temp file may not exist if the write itself failed.
+    }
+    throw error;
+  }
 }
 
 function fileText(path: string): string | null {
@@ -178,8 +232,4 @@ function readStringList(value: unknown): string[] {
     }
     return event;
   });
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }

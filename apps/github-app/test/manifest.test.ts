@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   assertRegistrationPolicy,
   buildRegistrationManifest,
+  GITHUB_APP_NAME_MAX,
   ManifestError,
   parseAppManifest,
   REFUSED_PERMISSIONS,
@@ -75,7 +76,7 @@ describe("app manifest", () => {
     expect(() => parseAppManifest(`${manifestYaml}workflows: write\n`)).toThrow(ManifestError);
     expect(() =>
       parseAppManifest(manifestYaml.replace("public: false", "public: false\nname: Other")),
-    ).toThrow(/duplicate key/);
+    ).toThrow(/unique/);
     expect(() => assertRegistrationPolicy(parseAppManifest(manifestYaml.replace("public: false", "public: true")))).toThrow(
       /public/,
     );
@@ -102,6 +103,18 @@ describe("app manifest", () => {
     expect(registration.public).toBe(false);
     expect(registration.hook_attributes).toEqual({ url: "https://smee.io/channel", active: true });
     expect(registration).not.toHaveProperty("callback_urls");
+    const redirect = "http://127.0.0.1:8787/callback";
+    const webhook = "https://smee.io/channel";
+    expect(() =>
+      buildRegistrationManifest(manifest, { name: "a".repeat(GITHUB_APP_NAME_MAX), webhookUrl: webhook, redirectUrl: redirect }),
+    ).not.toThrow();
+    expect(() =>
+      buildRegistrationManifest(manifest, {
+        name: "a".repeat(GITHUB_APP_NAME_MAX + 1),
+        webhookUrl: webhook,
+        redirectUrl: redirect,
+      }),
+    ).toThrow(/34/);
     expect(() =>
       buildRegistrationManifest(manifest, {
         webhookUrl: "http://127.0.0.1:3000/hook",
