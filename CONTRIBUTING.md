@@ -30,6 +30,7 @@ npm --prefix apps/github-app test
 | Run tools | Implement `Sandbox`. `DisabledSandbox` is the default and the HTTP API has no tool route. Do not shell out on the factory host. |
 | Change the JSON API | `crates/factory-server` and the parser in `apps/github-app/src/core-client.ts`. Update both tests. |
 | Change the GitHub comment or which label triggers a run | `apps/github-app/src` |
+| Change GitHub App permissions or events | `apps/github-app/app.yml`, `docs/permissions.md`, and the same tables in the README. CI compares them. |
 
 ## Checks before a pull request
 

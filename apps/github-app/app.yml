@@ -1,0 +1,16 @@
+# Least-privilege GitHub App manifest for Software Factory.
+# The permission and event lists are the contract in docs/permissions.md.
+# `npm run setup` adds redirect_url and hook_attributes when it registers the app.
+# Do not add actions, administration, secrets, or workflows.
+name: Software Factory
+description: Turns a GitHub issue labeled factory into a reviewed plan, a sandbox run, and a draft pull request.
+url: https://github.com/abhay-raj-dev/software-factory
+public: false
+default_permissions:
+  contents: write
+  issues: write
+  metadata: read
+  pull_requests: write
+default_events:
+  - issue_comment
+  - issues
