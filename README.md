@@ -78,13 +78,13 @@ docker-compose.yml        Local Postgres
 
 `LlmProvider` is the model port. The server wires `StubLlm`, which writes a deterministic summary and records the model id `stub-planner-v0`. The four plan steps are fixed until a provider returns structured output.
 
-Set `FACTORY_LLM_PROVIDER` when a real provider should be selected. The server then resolves a key from the environment before planning, records `provider_kind`, `model`, and `credential_source` on the run, and drops the key. The plan text is still the stub until the HTTP client exists. A missing key fails the run with `missing_credentials` and a one-line comment that names the variable to set. `FACTORY_DEMO_MODE` is separate from `FACTORY_DRY_RUN`: demo mode may use `FACTORY_DEMO_LLM_KEY` for the plan stage only.
+Set `FACTORY_LLM_PROVIDER` when a real provider should be selected. The server then resolves a key before planning, records `provider_kind`, `model`, and `credential_source` on the run, and drops the key. Keys belong in `.env.llm`, which only `factory-server` loads. The GitHub App loads the shared `.env` and must not see them. The plan text is still the stub until the HTTP client exists. A missing key fails the run with `missing_credentials` and a one-line comment that names the variable to set. That failure does not keep the webhook delivery, so redelivering after the key is set plans the issue. `FACTORY_DEMO_MODE` is separate from `FACTORY_DRY_RUN`: demo mode may use the demo key for the plan stage only.
 
 `Sandbox` is the tool port. `DisabledSandbox` refuses every command. `Orchestrator::run_tool` is the in-process seam for a later implement stage. The HTTP API does not expose it.
 
 Webhooks are verified with `@octokit/webhooks`. Comments use `@octokit/rest` with GitHub App installation auth from `@octokit/auth-app`. The decision of what to do with a label lives in `handleLabeledIssue`, which the tests call directly.
 
-A repeated webhook delivery id returns the same run and does not call the stub model again. The claim is taken before the model call, so two overlapping requests with the same id share one plan. `FACTORY_STORE=memory` keeps that state in the process and drops it on exit. `FACTORY_STORE=postgres` (or an unset store with `DATABASE_URL`) writes runs and webhook deliveries to Postgres. The delivery primary key plus `INSERT ... ON CONFLICT DO NOTHING` makes the claim atomic. Stage changes use `UPDATE ... WHERE id = $1 AND version = $2`, and a stale version is rejected.
+A repeated webhook delivery id returns the same run and does not call the stub model again, except a missing-key failure, which releases the delivery so a redelivery can retry. The claim is taken before the model call, so two overlapping requests with the same id share one plan. `FACTORY_STORE=memory` keeps that state in the process and drops it on exit. `FACTORY_STORE=postgres` (or an unset store with `DATABASE_URL`) writes runs and webhook deliveries to Postgres. The delivery primary key plus `INSERT ... ON CONFLICT DO NOTHING` makes the claim atomic. Stage changes use `UPDATE ... WHERE id = $1 AND version = $2`, and a stale version is rejected.
 
 ## Local development
 
@@ -94,6 +94,7 @@ Install Rust stable (1.94 or newer; `rustup` will read `rust-toolchain.toml`) an
 git clone https://github.com/abhay-raj-dev/software-factory.git
 cd software-factory
 cp .env.example .env
+cp .env.llm.example .env.llm
 ```
 
 ### Core
@@ -104,7 +105,7 @@ From the repository root:
 cargo run -p factory-server
 ```
 
-The server listens on `127.0.0.1:8080`. It loads `.env` from the current directory when that file exists. An empty `FACTORY_API_TOKEN` leaves the API open and logs a warning. That is the local default. The example `.env` sets `FACTORY_STORE=memory`, so a copied file starts without Postgres and logs that runs will be discarded on exit.
+The server listens on `127.0.0.1:8080`. It loads `.env.llm` and then `.env` from the current directory when those files exist. A variable already set in the environment is left as it is, and a key in `.env.llm` is not replaced by the shared `.env`. An empty `FACTORY_API_TOKEN` leaves the API open and logs a warning. That is the local default. The example `.env` sets `FACTORY_STORE=memory`, so a copied file starts without Postgres and logs that runs will be discarded on exit.
 
 To keep runs across a restart:
 
@@ -201,10 +202,10 @@ Commands outside `allowed_commands` are refused before the sandbox starts.
 | `FACTORY_LLM_PROVIDER` | server | unset | `openai`, `anthropic`, or `openai_compat`. Unset keeps the stub planner and reads no key. |
 | `FACTORY_LLM_MODEL` | server |  | Model id. Required when a provider is set. Recorded on the run. |
 | `FACTORY_LLM_BASE_URL` | server |  | Required for `openai_compat`. Optional for the other kinds. Not logged. |
-| `FACTORY_DEMO_MODE` | server | off | `true`, `1`, or `yes` allows `FACTORY_DEMO_LLM_KEY` as the last resort, for the plan stage only. |
-| `FACTORY_LLM_KEY__<OWNER>__<PROVIDER>` | server |  | Installation key. `<OWNER>` is the GitHub owner, uppercased, with other characters turned into `_`. `<PROVIDER>` is `OPENAI`, `ANTHROPIC`, or `OPENAI_COMPAT`. |
-| `FACTORY_LLM_KEY__DEFAULT__<PROVIDER>` | server |  | Used when the installation variable is unset. |
-| `FACTORY_DEMO_LLM_KEY` | server |  | Shared demo key. Ignored unless `FACTORY_DEMO_MODE` is on. Refused after the plan stage. |
+| `FACTORY_DEMO_MODE` | server | off | `true`, `1`, or `yes` allows the demo key in `.env.llm` as the last resort, for the plan stage only. |
+| `FACTORY_LLM_KEY__<OWNER>__<PROVIDER>` | server, `.env.llm` only |  | Installation key. `<OWNER>` is the GitHub owner, uppercased, with other characters turned into `_`. `<PROVIDER>` is `OPENAI`, `ANTHROPIC`, or `OPENAI_COMPAT`. |
+| `FACTORY_LLM_KEY__DEFAULT__<PROVIDER>` | server, `.env.llm` only |  | Used when the installation variable is unset. |
+| `FACTORY_DEMO_LLM_KEY` | server, `.env.llm` only |  | Shared demo key. Ignored unless `FACTORY_DEMO_MODE` is on. Refused after the plan stage. |
 | `RUST_LOG` | server | `info` | Tracing filter |
 | `SQLX_OFFLINE` | build |  | `true` compiles `query!` from the committed `.sqlx` data and does not open a database. |
 | `GITHUB_APP_HOST` | app | `127.0.0.1` | Listen host |

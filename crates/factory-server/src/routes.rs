@@ -681,4 +681,23 @@ mod tests {
         .expect_err("kind");
         assert_eq!(error, ConfigError::UnknownLlmProvider);
     }
+
+    #[test]
+    fn shared_env_example_has_no_llm_keys() {
+        let shared = include_str!("../../../.env.example");
+        assert!(
+            !mentions_llm_key(shared),
+            ".env.example is loaded by the GitHub App and must not name an LLM key"
+        );
+        let server_only = include_str!("../../../.env.llm.example");
+        assert!(
+            mentions_llm_key(server_only),
+            ".env.llm.example should show where the server-only keys go"
+        );
+    }
+
+    fn mentions_llm_key(text: &str) -> bool {
+        text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+            .any(|token| token.starts_with("FACTORY_") && token.contains("LLM_KEY"))
+    }
 }

@@ -47,7 +47,7 @@ GitHub Actions runs those on every pull request, plus `scripts/smoke.sh`.
 
 ## Secrets
 
-Do not commit `.env`, private keys, or webhook secrets. `.env.example` holds placeholders only. The local value `dev-only-change-me` is for signing demo webhooks on your machine.
+Do not commit `.env`, `.env.llm`, private keys, or webhook secrets. `.env.example` holds shared placeholders and must not name an LLM key. Those keys belong in `.env.llm`, copied from `.env.llm.example`, because only `factory-server` reads that file. The local value `dev-only-change-me` is for signing demo webhooks on your machine.
 
 ## License
 

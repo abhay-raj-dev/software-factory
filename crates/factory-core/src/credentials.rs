@@ -398,7 +398,8 @@ where
 {
     fn lookup_secret(&self, name: &str) -> Option<SecretString> {
         let value = self.lookup.get(name)?;
-        if value.trim().is_empty() {
+        let value = value.trim();
+        if value.is_empty() {
             return None;
         }
         Some(SecretString::from(value))
@@ -461,7 +462,9 @@ fn normalize_owner(owner: &str) -> Option<String> {
 }
 
 fn missing_key_comment(env_var: &str) -> String {
-    format!("Set {env_var} to this installation's language-model API key.")
+    format!(
+        "Set {env_var} to this installation's language-model API key, then redeliver the webhook."
+    )
 }
 
 fn invalid_owner_comment() -> String {
@@ -904,6 +907,14 @@ mod tests {
         for case in &cases {
             assert_case(case);
         }
+    }
+
+    #[test]
+    fn surrounding_whitespace_is_not_part_of_the_key() {
+        let resolved = map_resolver(&[("FACTORY_LLM_KEY__ACME__OPENAI", "  sk-trim  ")])
+            .resolve(&scope("acme", ProviderKind::OpenAi, false))
+            .expect("resolve");
+        assert_eq!(resolved.secret.expose_secret(), "sk-trim");
     }
 
     #[test]

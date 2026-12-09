@@ -178,7 +178,8 @@ where
     /// requests share one plan. The model is not called for a rejected issue
     /// or for an invalid `.github/factory.yml`, or for a run that fails because
     /// no key is configured. A provider failure stores nothing and releases
-    /// the claim. A missing key stores a failed run.
+    /// the claim. A missing key stores a failed run and releases the delivery,
+    /// so a redelivery can try again after the key is set.
     ///
     /// `repo` must be the default-branch snapshot. This method does not fetch
     /// GitHub itself.
@@ -210,16 +211,25 @@ where
             });
         }
 
-        let run = match self.plan_new_run(issue, repo).await {
+        let mut run = match self.plan_new_run(issue, repo).await {
             Ok(run) => run,
             Err(error) => {
                 self.release_claim(delivery_id.as_deref()).await;
                 return Err(error);
             }
         };
+        // A missing key is something the operator can fix. Leave the delivery
+        // free so GitHub's redelivery plans instead of replaying this failure.
+        let release_delivery = run.failure_reason == Some(FailureReason::MissingCredentials);
+        if release_delivery {
+            run.issue.delivery_id = None;
+        }
 
         match self.store.create_run(&run).await {
             Ok(()) => {
+                if release_delivery {
+                    self.release_claim(delivery_id.as_deref()).await;
+                }
                 let stored = self.reload(run.id).await?;
                 Ok(OpenedRun {
                     run: stored,
@@ -324,11 +334,11 @@ where
                     run.credential_source = Some(used.source);
                 }
                 Err(CredentialError::Missing { env_var, comment }) => {
-                    missing_credentials(&mut run, gate, comment, &env_var)?;
+                    missing_credentials(&mut run, gate, comment, Some(&env_var))?;
                     return Ok(run);
                 }
                 Err(CredentialError::InvalidOwner { comment }) => {
-                    missing_credentials(&mut run, gate, comment, "")?;
+                    missing_credentials(&mut run, gate, comment, None)?;
                     return Ok(run);
                 }
                 Err(error) => return Err(error.into()),
@@ -411,7 +421,7 @@ fn missing_credentials(
     run: &mut WorkflowRun,
     gate: &CredentialGate,
     comment: String,
-    env_var: &str,
+    env_var: Option<&str>,
 ) -> Result<(), OrchestratorError> {
     run.apply(Event::Fail)?;
     run.provider_kind = Some(gate.kind());
@@ -419,22 +429,13 @@ fn missing_credentials(
     run.credential_source = None;
     run.failure_reason = Some(FailureReason::MissingCredentials);
     run.failure_comment = Some(comment);
-    if env_var.is_empty() {
-        tracing::info!(
-            run_id = %run.id,
-            provider = gate.kind().as_str(),
-            model = gate.model(),
-            "missing llm credentials"
-        );
-    } else {
-        tracing::info!(
-            run_id = %run.id,
-            provider = gate.kind().as_str(),
-            model = gate.model(),
-            env_var,
-            "missing llm credentials"
-        );
-    }
+    tracing::info!(
+        run_id = %run.id,
+        provider = gate.kind().as_str(),
+        model = gate.model(),
+        env_var = env_var.unwrap_or_default(),
+        "missing llm credentials"
+    );
     Ok(())
 }
 
@@ -1051,25 +1052,55 @@ mod tests {
             opened.run.failure_reason,
             Some(FailureReason::MissingCredentials)
         );
-        let comment = opened.run.failure_comment.expect("comment");
+        let comment = opened.run.failure_comment.as_deref().expect("comment");
         assert_eq!(
             comment,
-            "Set FACTORY_LLM_KEY__ACME__OPENAI to this installation's language-model API key."
+            "Set FACTORY_LLM_KEY__ACME__OPENAI to this installation's language-model API key, then redeliver the webhook."
         );
         assert!(!comment.contains('\n'));
         assert!(opened.run.plan.is_none());
+        assert!(opened.run.delivery_id().is_none());
         assert_eq!(opened.run.provider_kind, Some(ProviderKind::OpenAi));
         assert_eq!(opened.run.model.as_deref(), Some("gpt-test"));
         assert!(opened.run.credential_source.is_none());
         assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 0);
-        let again = orchestrator
-            .open_issue(issue(&["factory"], Some("missing-key")))
-            .await
-            .expect("replay");
-        assert!(!again.created);
-        assert_eq!(again.run.id, opened.run.id);
-        assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 0);
         assert_eq!(lookups.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_redelivered_webhook_retries_a_missing_key_instead_of_replaying_it() {
+        let ready = Arc::new(AtomicUsize::new(0));
+        let ready_for_gate = Arc::clone(&ready);
+        let orchestrator =
+            Orchestrator::new(StubLlm::new(), DisabledSandbox, FactoryConfig::default())
+                .with_credential_gate(gate(false, move |name: &str| {
+                    if ready_for_gate.load(Ordering::SeqCst) == 0 {
+                        return None;
+                    }
+                    (name == "FACTORY_LLM_KEY__ACME__OPENAI").then(|| SENTINEL.to_owned())
+                }));
+        let failed = orchestrator
+            .open_issue(issue(&["factory"], Some("retry-key")))
+            .await
+            .expect("missing");
+        assert!(failed.created);
+        assert_eq!(failed.run.stage, Stage::Failed);
+        assert!(failed.run.delivery_id().is_none());
+        ready.store(1, Ordering::SeqCst);
+        let planned = orchestrator
+            .open_issue(issue(&["factory"], Some("retry-key")))
+            .await
+            .expect("retry");
+        assert!(planned.created);
+        assert_ne!(planned.run.id, failed.run.id);
+        assert_eq!(planned.run.stage, Stage::Plan);
+        assert_eq!(planned.run.delivery_id(), Some("retry-key"));
+        assert_eq!(
+            planned.run.credential_source,
+            Some(CredentialSource::Installation)
+        );
+        assert!(!format!("{:?}", planned.run).contains(SENTINEL));
+        assert_eq!(orchestrator.run_count().await.expect("count"), 2);
     }
 
     #[tokio::test]

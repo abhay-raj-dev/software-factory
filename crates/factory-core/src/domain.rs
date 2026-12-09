@@ -96,8 +96,6 @@ impl std::fmt::Display for RejectionReason {
 pub enum FailureReason {
     /// No environment variable held a key for this installation and provider.
     MissingCredentials,
-    /// The only key was the demo key, and the run tried to leave the plan stage.
-    DemoCredentials,
 }
 
 impl FailureReason {
@@ -106,7 +104,6 @@ impl FailureReason {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::MissingCredentials => "missing_credentials",
-            Self::DemoCredentials => "demo_credentials",
         }
     }
 
@@ -115,7 +112,6 @@ impl FailureReason {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "missing_credentials" => Some(Self::MissingCredentials),
-            "demo_credentials" => Some(Self::DemoCredentials),
             _ => None,
         }
     }
@@ -259,12 +255,9 @@ mod tests {
 
     #[test]
     fn failure_reason_wire_value_round_trips() {
-        for reason in [
-            FailureReason::MissingCredentials,
-            FailureReason::DemoCredentials,
-        ] {
-            assert_eq!(FailureReason::parse(reason.as_str()), Some(reason));
-        }
+        let reason = FailureReason::MissingCredentials;
+        assert_eq!(FailureReason::parse(reason.as_str()), Some(reason));
+        assert_eq!(FailureReason::parse("demo_credentials"), None);
         assert_eq!(FailureReason::parse("missing_trigger_label"), None);
     }
 }

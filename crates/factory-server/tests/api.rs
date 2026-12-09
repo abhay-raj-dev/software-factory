@@ -147,10 +147,11 @@ async fn a_missing_key_is_a_failed_run_whose_comment_names_the_variable() {
     assert_eq!(body["model"], "gpt-test");
     assert!(body["credential_source"].is_null());
     assert!(body["plan"].is_null());
+    assert!(body["delivery_id"].is_null());
     let comment = body["failure_comment"].as_str().expect("comment");
     assert_eq!(
         comment,
-        "Set FACTORY_LLM_KEY__ACME__OPENAI to this installation's language-model API key."
+        "Set FACTORY_LLM_KEY__ACME__OPENAI to this installation's language-model API key, then redeliver the webhook."
     );
     assert!(!comment.contains('\n'));
     assert!(!body.to_string().contains(SENTINEL));

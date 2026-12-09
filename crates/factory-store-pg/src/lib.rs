@@ -124,5 +124,14 @@ mod tests {
         assert!(!credentials.contains("private_key"));
         assert!(!credentials.contains("create table run_events"));
         assert!(!credentials.contains("create table run_jobs"));
+
+        let dropped =
+            include_str!("../migrations/20261209120000_drop_unused_demo_credentials_reason.sql")
+                .to_ascii_lowercase();
+        assert!(dropped.contains("missing_credentials"));
+        assert!(!dropped.contains("api_key"));
+        assert!(!dropped.contains("private_key"));
+        assert!(!dropped.contains("create table run_events"));
+        assert!(!dropped.contains("create table run_jobs"));
     }
 }
