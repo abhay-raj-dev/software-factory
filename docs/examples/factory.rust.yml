@@ -1,0 +1,16 @@
+version: 1
+image: rust:1.85
+setup:
+  - cargo fetch
+test:
+  - cargo test --workspace
+allowed_commands:
+  - cargo
+limits:
+  max_test_attempts: 3
+  command_timeout: 10m
+  run_timeout: 45m
+paths:
+  deny:
+    - ".github/workflows/**"
+    - "**/*.pem"

@@ -48,6 +48,21 @@ async fn missing_label_is_a_rejected_run() {
 }
 
 #[tokio::test]
+async fn invalid_factory_yml_fails_at_intake_and_names_the_key() {
+    common::invalid_factory_yml_fails_at_intake_and_names_the_key(app(None)).await;
+}
+
+#[tokio::test]
+async fn a_valid_factory_yml_is_executable() {
+    common::a_valid_factory_yml_is_executable(app(None)).await;
+}
+
+#[tokio::test]
+async fn a_pull_request_ref_is_not_a_default_branch() {
+    common::a_pull_request_ref_is_not_a_default_branch(app(None)).await;
+}
+
+#[tokio::test]
 async fn invalid_requests_are_400() {
     common::invalid_requests_are_400(app(None)).await;
 }

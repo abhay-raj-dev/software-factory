@@ -31,6 +31,12 @@ export function sampleRun(overrides: Partial<RunResponse> = {}): RunResponse {
       model: "stub-planner-v0",
     },
     rejection_reason: null,
+    mode: "plan_only",
+    default_branch: null,
+    repo_config: null,
+    agents_md: null,
+    intake_comment: null,
+    config_error: null,
     transitions: [
       { from: "intake", to: "triage", event: "receive", at: "2026-01-01T00:00:00Z" },
       { from: "triage", to: "plan", event: "accept", at: "2026-01-01T00:00:01Z" },

@@ -8,6 +8,31 @@ export interface IssueContext {
   htmlUrl: string;
 }
 
+/** Files read from the repository default branch. Field names match the Rust API. */
+export interface RepoFilesRequest {
+  default_branch: string;
+  factory_yml: string | null;
+  factory_read_error: string | null;
+  agents_md: string | null;
+  markers: string[];
+}
+
+/**
+ * Default-branch snapshot the GitHub App passes to the core.
+ * `ref` is never a pull request head.
+ */
+export interface DefaultBranchFiles {
+  factoryYml: string | null;
+  factoryReadError: string | null;
+  agentsMd: string | null;
+  markers: string[];
+}
+
+/** Reads `.github/factory.yml` and `AGENTS.md` at one default branch. */
+export interface RepoConfigSource {
+  read(repository: string, defaultBranch: string): Promise<DefaultBranchFiles>;
+}
+
 /** JSON body for `POST /v1/runs`. Field names match the Rust API. */
 export interface CreateRunRequest {
   repository: string;
@@ -19,6 +44,7 @@ export interface CreateRunRequest {
     labels: string[];
     html_url: string;
   };
+  repo?: RepoFilesRequest;
 }
 
 export interface Plan {
@@ -45,6 +71,12 @@ export interface RunResponse {
   rejection_reason: string | null;
   transitions: TransitionRecord[];
   created_at: string;
+  mode: "plan_only" | "execute";
+  default_branch: string | null;
+  repo_config: Record<string, unknown> | null;
+  agents_md: string | null;
+  intake_comment: string | null;
+  config_error: { key: string; message: string } | null;
 }
 
 export interface HealthResponse {

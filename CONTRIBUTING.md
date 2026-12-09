@@ -24,6 +24,7 @@ npm --prefix apps/github-app test
 | --- | --- |
 | Add or change an SDLC stage | `crates/factory-core/src/workflow.rs`. The `transition` match names every stage and event, so a new one will not compile until you decide its edges. Add a unit test in the same file. |
 | Change when an issue is accepted or how a plan is built | `crates/factory-core/src/orchestrator.rs` |
+| Change `.github/factory.yml` or `AGENTS.md` loading | `crates/factory-core/src/config.rs` and `schema/factory-config.schema.json` |
 | Change how runs are stored | `RunStore` in `crates/factory-core/src/store.rs`. The Postgres implementation and migrations are `crates/factory-store-pg`. |
 | Add a model provider | Implement `LlmProvider` in `crates/factory-core/src/llm.rs`. The server constructs `StubLlm` today; swap it in `factory-server` when a real provider exists. |
 | Run tools | Implement `Sandbox`. `DisabledSandbox` is the default and the HTTP API has no tool route. Do not shell out on the factory host. |

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createApp } from "../src/app.js";
 import type { AppConfig } from "../src/config.js";
 import { signPayload } from "../src/sign.js";
-import type { IssueCommenter } from "../src/types.js";
+import type { IssueCommenter, RepoConfigSource } from "../src/types.js";
 import { recordingCommenter, sampleRun, scriptedCore } from "./helpers.js";
 
 const SECRET = "test-secret";
@@ -90,6 +90,67 @@ describe("webhook", () => {
     expect(recorded.comments).toHaveLength(1);
     expect(recorded.comments[0]?.body).toContain("Software Factory plan");
     expect(recorded.comments[0]?.body).toContain("placeholder");
+  });
+
+  it("reads the default branch and ignores a pull request head", async () => {
+    const { core, requests } = scriptedCore(sampleRun());
+    const recorded = recordingCommenter();
+    const reads: Array<{ repository: string; defaultBranch: string }> = [];
+    const source: RepoConfigSource = {
+      read(repository, defaultBranch) {
+        reads.push({ repository, defaultBranch });
+        return Promise.resolve({
+          factoryYml: null,
+          factoryReadError: null,
+          agentsMd: null,
+          markers: ["package.json"],
+        });
+      },
+    };
+    const app = createApp({
+      config: config(),
+      core,
+      commenterFor: () => Promise.resolve(recorded.commenter),
+      repoSourceFor: () => Promise.resolve(source),
+    });
+    const payload = {
+      ...labeledPayload(),
+      repository: {
+        full_name: "acme/widget",
+        default_branch: "develop",
+        head: "refs/pull/9/head",
+      },
+    };
+
+    const response = await postWebhook(app, { payload });
+    expect(response.status).toBe(200);
+    expect(reads).toEqual([{ repository: "acme/widget", defaultBranch: "develop" }]);
+    expect(requests[0]?.repo?.default_branch).toBe("develop");
+    expect(requests[0]?.repo?.markers).toEqual(["package.json"]);
+    expect(JSON.stringify(requests[0])).not.toContain("refs/pull");
+  });
+
+  it("does not invent a branch when the payload has no default branch", async () => {
+    const { core, requests } = scriptedCore(sampleRun());
+    let reads = 0;
+    const app = createApp({
+      config: config(),
+      core,
+      commenterFor: () => Promise.resolve(recordingCommenter().commenter),
+      repoSourceFor: () => {
+        reads += 1;
+        return Promise.resolve({
+          read() {
+            return Promise.reject(new Error("should not read"));
+          },
+        });
+      },
+    });
+
+    const response = await postWebhook(app);
+    expect(response.status).toBe(200);
+    expect(reads).toBe(0);
+    expect(requests[0]?.repo).toBeUndefined();
   });
 
   it("acks other labels and other events without calling the core", async () => {

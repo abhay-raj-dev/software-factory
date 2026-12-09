@@ -7,6 +7,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::config::RepoContext;
 use crate::workflow::{Event, Stage};
 
 /// A GitHub issue as the factory received it.
@@ -127,6 +128,8 @@ pub struct WorkflowRun {
     pub created_at: DateTime<Utc>,
     /// When the run was last stored.
     pub updated_at: DateTime<Utc>,
+    /// Resolved `.github/factory.yml`, plan-only mode, and `AGENTS.md` excerpt.
+    pub repo: RepoContext,
 }
 
 impl WorkflowRun {
@@ -145,6 +148,7 @@ impl WorkflowRun {
             history: Vec::new(),
             created_at: now,
             updated_at: now,
+            repo: RepoContext::default(),
         }
     }
 

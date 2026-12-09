@@ -176,7 +176,15 @@ Do this when you want the comment to land on a real issue. Until then, dry-run i
 11. Set `FACTORY_DRY_RUN=false`, restart `npm run dev`, and keep the core running. If you set `FACTORY_API_TOKEN`, set the same value in `.env` for both processes.
 12. On an issue in the installed repository, add the label `factory`.
 
-The app verifies the signature, `POST`s the issue to the core, and comments with the placeholder plan. The label match is exact and case-sensitive. `Factory` does not trigger.
+The app verifies the signature, reads `.github/factory.yml` and `AGENTS.md` from the repository **default branch** (never from a pull request head), `POST`s that snapshot with the issue to the core, and comments with the placeholder plan. The label match is exact and case-sensitive. `Factory` does not trigger. Dry-run does not call GitHub, so the demo run is plan-only.
+
+## Repository config
+
+Executable settings live in [`.github/factory.yml`](docs/factory-config.md) on the default branch. The published contract is [`schema/factory-config.schema.json`](schema/factory-config.schema.json). Examples for Rust, Node, and Python are in [docs/factory-config.md](docs/factory-config.md).
+
+A missing file does not refuse the run. The run is plan-only: a plan is still posted, the comment explains how to add the file, and the sandbox is not started. An invalid file fails the run at intake. The comment names the offending key. `AGENTS.md` on the same branch is truncated and added to the planning prompt. It is not executed.
+
+Commands outside `allowed_commands` are refused before the sandbox starts.
 
 ## Configuration
 
@@ -241,6 +249,12 @@ The app verifies the signature, `POST`s the issue to the core, and comments with
     "model": "stub-planner-v0"
   },
   "rejection_reason": null,
+  "mode": "plan_only",
+  "default_branch": null,
+  "repo_config": null,
+  "agents_md": null,
+  "config_error": null,
+  "intake_comment": "This run is plan-only: no .github/factory.yml was found, so the sandbox was not started.",
   "transitions": [
     { "from": "intake", "to": "triage", "event": "receive", "at": "2026-01-01T00:00:00Z" },
     { "from": "triage", "to": "plan", "event": "accept", "at": "2026-01-01T00:00:01Z" }

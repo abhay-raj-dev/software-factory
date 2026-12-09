@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/abhay-raj-dev/software-factory/blob/main/schema/factory-config.schema.json",
+  "title": "Software Factory repository config",
+  "description": "Executable settings for one repository, read from .github/factory.yml on the default branch. AGENTS.md is advisory context and is not described here.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "image", "test", "allowed_commands"],
+  "properties": {
+    "version": {
+      "description": "Config contract version. Only 1 is accepted.",
+      "const": 1
+    },
+    "image": {
+      "description": "Container image name and tag. Digests and registry credentials are not accepted in v1.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[a-z0-9]+([._-][a-z0-9]+)*(/[a-z0-9]+([._-][a-z0-9]+)*)*(:[A-Za-z0-9][A-Za-z0-9._-]{0,127})?$"
+    },
+    "setup": {
+      "description": "Commands run before tests, in order. Each entry is one argv command split on single spaces, not a shell.",
+      "type": "array",
+      "maxItems": 20,
+      "items": { "$ref": "#/$defs/command" }
+    },
+    "test": {
+      "description": "Commands that decide whether the change passes. At least one is required.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": { "$ref": "#/$defs/command" }
+    },
+    "allowed_commands": {
+      "description": "Program names the model may run, and the only programs setup and test may use.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 50,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_test_attempts": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
+        },
+        "command_timeout": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,4}[smh]$"
+        },
+        "run_timeout": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]{0,4}[smh]$"
+        }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "deny": {
+          "description": "Extra glob patterns the implement loop must not write. The factory also always denies .github/workflows/** and **/*.pem.",
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "command": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 500,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}( [A-Za-z0-9._+/=@:,-]{1,200})*$"
+    }
+  }
+}

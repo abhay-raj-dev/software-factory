@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            select\n                r.id,\n                r.repository,\n                r.issue_number,\n                r.issue_title,\n                r.issue_body,\n                r.issue_labels,\n                r.issue_html_url,\n                r.stage,\n                r.plan,\n                r.plan_hash,\n                r.rejection_reason,\n                r.provider,\n                r.pr_url,\n                r.transitions,\n                r.version,\n                r.created_at,\n                r.updated_at,\n                d.delivery_id as \"delivery_id?\"\n            from runs r\n            left join webhook_deliveries d on d.run_id = r.id\n            order by r.created_at desc, r.id desc\n            ",
+  "query": "\n            select\n                r.id,\n                r.repository,\n                r.issue_number,\n                r.issue_title,\n                r.issue_body,\n                r.issue_labels,\n                r.issue_html_url,\n                r.stage,\n                r.plan,\n                r.plan_hash,\n                r.rejection_reason,\n                r.provider,\n                r.pr_url,\n                r.transitions,\n                r.version,\n                r.created_at,\n                r.updated_at,\n                r.repo_context,\n                d.delivery_id as \"delivery_id?\"\n            from runs r\n            join webhook_deliveries d on d.run_id = r.id\n            where d.delivery_id = $1\n            ",
   "describe": {
     "columns": [
       {
@@ -192,6 +192,17 @@
       },
       {
         "ordinal": 17,
+        "name": "repo_context",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "repo_context"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
         "name": "delivery_id?",
         "type_info": "Text",
         "origin": {
@@ -203,7 +214,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text"
+      ]
     },
     "nullable": [
       false,
@@ -223,8 +236,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "1bc5f140bc5570bd7ea525b88f29ce63f50b1ecda5aa80c303a0260c4dbd810f"
+  "hash": "3565001580561e12de92498110c748f10fb5545077469045a429c1242f521fde"
 }

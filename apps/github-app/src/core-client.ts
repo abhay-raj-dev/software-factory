@@ -131,16 +131,36 @@ function isRunResponse(value: unknown): value is RunResponse {
   const rejectionOk = value.rejection_reason === null || typeof value.rejection_reason === "string";
   const deliveryOk = value.delivery_id === null || typeof value.delivery_id === "string";
   const transitions = value.transitions;
+  const branchOk = value.default_branch === null || typeof value.default_branch === "string";
+  const agentsOk = value.agents_md === null || typeof value.agents_md === "string";
+  const commentOk = value.intake_comment === null || typeof value.intake_comment === "string";
+  const configOk = value.repo_config === null || isRecord(value.repo_config);
   return (
     typeof value.id === "string" &&
     typeof value.stage === "string" &&
     typeof value.repository === "string" &&
     typeof value.issue_number === "number" &&
     typeof value.created_at === "string" &&
+    (value.mode === "plan_only" || value.mode === "execute") &&
     planOk &&
     rejectionOk &&
     deliveryOk &&
+    branchOk &&
+    agentsOk &&
+    commentOk &&
+    configOk &&
+    isConfigError(value.config_error) &&
     Array.isArray(transitions) &&
     transitions.every(isTransition)
   );
+}
+
+function isConfigError(value: unknown): boolean {
+  if (value === null) {
+    return true;
+  }
+  if (!isRecord(value)) {
+    return false;
+  }
+  return typeof value.key === "string" && typeof value.message === "string";
 }

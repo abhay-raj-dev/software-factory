@@ -6,8 +6,8 @@
 
 use chrono::{DateTime, Utc};
 use factory_core::{
-    DeliveryReservation, Event, IssueIntake, Plan, RejectionReason, RunStore, Stage, StoreError,
-    Transition, WorkflowRun,
+    DeliveryReservation, Event, IssueIntake, Plan, RejectionReason, RepoContext, RunStore, Stage,
+    StoreError, Transition, WorkflowRun,
 };
 use sqlx::postgres::PgPool;
 use uuid::Uuid;
@@ -33,6 +33,7 @@ macro_rules! selected {
             created_at: $row.created_at,
             updated_at: $row.updated_at,
             delivery_id: $row.delivery_id,
+            repo_context: $row.repo_context,
         }
     };
 }
@@ -79,6 +80,7 @@ struct Selected {
     created_at: DateTime<Utc>,
     updated_at: DateTime<Utc>,
     delivery_id: Option<String>,
+    repo_context: serde_json::Value,
 }
 
 impl RunStore for PgStore {
@@ -157,6 +159,7 @@ impl RunStore for PgStore {
                 r.version,
                 r.created_at,
                 r.updated_at,
+                r.repo_context,
                 d.delivery_id as "delivery_id?"
             from runs r
             left join webhook_deliveries d on d.run_id = r.id
@@ -267,6 +270,7 @@ impl RunStore for PgStore {
                 r.version,
                 r.created_at,
                 r.updated_at,
+                r.repo_context,
                 d.delivery_id as "delivery_id?"
             from runs r
             join webhook_deliveries d on d.run_id = r.id
@@ -296,6 +300,7 @@ async fn insert_run(
         None => None,
     };
     let transitions = serde_json::to_value(&run.history).map_err(json_error)?;
+    let repo_context = serde_json::to_value(&run.repo).map_err(json_error)?;
     let model = run.plan.as_ref().map(|plan| plan.model.as_str());
     let stage = run.stage.as_str();
     let rejection = run.rejection_reason.map(RejectionReason::as_str);
@@ -319,9 +324,10 @@ async fn insert_run(
             transitions,
             version,
             created_at,
-            updated_at
+            updated_at,
+            repo_context
         ) values (
-            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18
+            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19
         )
         "#,
         run.id,
@@ -342,6 +348,7 @@ async fn insert_run(
         run.version,
         run.created_at,
         run.updated_at,
+        repo_context,
     )
     .execute(&mut *tx)
     .await
@@ -409,11 +416,12 @@ async fn attach_delivery(
     run: &WorkflowRun,
     delivery_id: &str,
 ) -> Result<(), StoreError> {
-    let outcome = if run.stage == Stage::Rejected {
-        "rejected"
-    } else {
-        // Intake stores a plan or a rejection. Later stages do not rewrite this.
-        "planned"
+    let outcome = match run.stage {
+        Stage::Rejected => "rejected",
+        Stage::Failed => "failed",
+        // Intake stores a plan, a rejection, or a config failure.
+        // Later stages do not rewrite this.
+        _ => "planned",
     };
     let attached = sqlx::query_scalar!(
         r#"
@@ -492,6 +500,7 @@ where
             r.version,
             r.created_at,
             r.updated_at,
+            r.repo_context,
             d.delivery_id as "delivery_id?"
         from runs r
         left join webhook_deliveries d on d.run_id = r.id
@@ -523,6 +532,7 @@ fn decode(selected: Selected) -> Result<Stored, StoreError> {
         .map_err(json_error)?;
     let history: Vec<Transition> =
         serde_json::from_value(selected.transitions).map_err(json_error)?;
+    let repo: RepoContext = serde_json::from_value(selected.repo_context).map_err(json_error)?;
     let number = u64::try_from(selected.issue_number)
         .map_err(|_| StoreError::Backend("issue number is negative".to_owned()))?;
     let run = WorkflowRun {
@@ -544,6 +554,7 @@ fn decode(selected: Selected) -> Result<Stored, StoreError> {
         history,
         created_at: selected.created_at,
         updated_at: selected.updated_at,
+        repo,
     };
     Ok(Stored {
         run,

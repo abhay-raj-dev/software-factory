@@ -10,7 +10,7 @@ export function renderPlanComment(run: RunResponse, issueUrl: string): string {
   const steps = (run.plan?.steps ?? []).map((step, index) => `${index + 1}. ${step}`).join("\n");
   const issueRef = issueUrl ? `[#${run.issue_number}](${issueUrl})` : `#${run.issue_number}`;
   const model = run.plan?.model ?? "unknown";
-  return [
+  const plan = [
     "## Software Factory plan",
     "",
     `**Run** \`${run.id}\` · **Stage** \`${run.stage}\` · **Issue** ${issueRef} in \`${run.repository}\``,
@@ -22,6 +22,10 @@ export function renderPlanComment(run: RunResponse, issueUrl: string): string {
     "",
     `_Model \`${model}\`. Placeholder plan from the factory scaffold. No code has been changed and no pull request has been opened._`,
   ].join("\n");
+  if (run.intake_comment) {
+    return `${plan}\n\n${run.intake_comment}`;
+  }
+  return plan;
 }
 
 export function createLoggingCommenter(): IssueCommenter {

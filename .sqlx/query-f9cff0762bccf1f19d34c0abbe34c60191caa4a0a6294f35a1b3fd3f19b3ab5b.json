@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n        select\n            r.id,\n            r.repository,\n            r.issue_number,\n            r.issue_title,\n            r.issue_body,\n            r.issue_labels,\n            r.issue_html_url,\n            r.stage,\n            r.plan,\n            r.plan_hash,\n            r.rejection_reason,\n            r.provider,\n            r.pr_url,\n            r.transitions,\n            r.version,\n            r.created_at,\n            r.updated_at,\n            d.delivery_id as \"delivery_id?\"\n        from runs r\n        left join webhook_deliveries d on d.run_id = r.id\n        where r.id = $1\n        ",
+  "query": "\n            select\n                r.id,\n                r.repository,\n                r.issue_number,\n                r.issue_title,\n                r.issue_body,\n                r.issue_labels,\n                r.issue_html_url,\n                r.stage,\n                r.plan,\n                r.plan_hash,\n                r.rejection_reason,\n                r.provider,\n                r.pr_url,\n                r.transitions,\n                r.version,\n                r.created_at,\n                r.updated_at,\n                r.repo_context,\n                d.delivery_id as \"delivery_id?\"\n            from runs r\n            left join webhook_deliveries d on d.run_id = r.id\n            order by r.created_at desc, r.id desc\n            ",
   "describe": {
     "columns": [
       {
@@ -192,6 +192,17 @@
       },
       {
         "ordinal": 17,
+        "name": "repo_context",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "repo_context"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
         "name": "delivery_id?",
         "type_info": "Text",
         "origin": {
@@ -203,9 +214,7 @@
       }
     ],
     "parameters": {
-      "Left": [
-        "Uuid"
-      ]
+      "Left": []
     },
     "nullable": [
       false,
@@ -225,8 +234,9 @@
       false,
       false,
       false,
-      true
+      false,
+      false
     ]
   },
-  "hash": "4c576785e47bc0482e70820eadff7131bebaad3da035f2991c3e754c8d5944ec"
+  "hash": "f9cff0762bccf1f19d34c0abbe34c60191caa4a0a6294f35a1b3fd3f19b3ab5b"
 }

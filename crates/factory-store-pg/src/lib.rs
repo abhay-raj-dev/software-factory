@@ -97,12 +97,18 @@ fn connect_message(error: &sqlx::Error) -> String {
 mod tests {
     #[test]
     fn migration_keeps_secrets_and_later_tables_out() {
-        let sql = include_str!("../migrations/20261208120000_runs_and_webhook_deliveries.sql")
-            .to_ascii_lowercase();
+        let sql = format!(
+            "{}\n{}",
+            include_str!("../migrations/20261208120000_runs_and_webhook_deliveries.sql"),
+            include_str!("../migrations/20261208143000_repo_context.sql")
+        )
+        .to_ascii_lowercase();
         assert!(sql.contains("create table runs"));
         assert!(sql.contains("create table webhook_deliveries"));
         assert!(sql.contains("delivery_id text primary key"));
         assert!(sql.contains("token_expires_at"));
+        assert!(sql.contains("repo_context"));
+        assert!(sql.contains("'failed'"));
         assert!(!sql.contains("access_token"));
         assert!(!sql.contains("private_key"));
         assert!(!sql.contains("api_token"));

@@ -3,7 +3,7 @@ import { serve } from "@hono/node-server";
 import { commenterForConfig, createApp } from "./app.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createCoreClient } from "./core-client.js";
-import { connectGitHubApp } from "./github.js";
+import { connectGitHubApp, connectRepoSource } from "./github.js";
 import { log } from "./log.js";
 
 async function main(): Promise<void> {
@@ -16,6 +16,14 @@ async function main(): Promise<void> {
     config,
     core,
     commenterFor: commenterForConfig(config, connectGitHubApp),
+    repoSourceFor: config.dryRun
+      ? undefined
+      : (installationId) => {
+          if (installationId === undefined) {
+            return Promise.reject(new Error("webhook payload is missing installation.id"));
+          }
+          return Promise.resolve(connectRepoSource(config, installationId));
+        },
   });
 
   try {

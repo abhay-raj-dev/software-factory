@@ -93,5 +93,10 @@ if ! grep -q "stub-planner-v0" "${tmp}/app.log"; then
   cat "${tmp}/app.log" >&2
   exit 1
 fi
+if ! grep -q "plan-only" "${tmp}/app.log"; then
+  echo "missing factory.yml did not produce a plan-only comment" >&2
+  cat "${tmp}/app.log" >&2
+  exit 1
+fi
 
 echo "smoke ok: labeled issue reached the core and produced a placeholder plan"
