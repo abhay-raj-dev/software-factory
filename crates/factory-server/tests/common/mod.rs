@@ -118,6 +118,12 @@ pub async fn labeled_issue_returns_a_plan_and_can_be_read_back(router: axum::Rou
     let steps = body["plan"]["steps"].as_array().expect("steps");
     assert_eq!(steps.len(), 4);
     assert_eq!(steps[2], "Run the project test suite inside the sandbox.");
+    assert_eq!(body["mode"], "plan_only");
+    assert!(body["repo_config"].is_null());
+    assert!(body["config_error"].is_null());
+    let comment = body["intake_comment"].as_str().expect("intake comment");
+    assert!(comment.contains("plan-only"));
+    assert!(comment.contains("sandbox was not started"));
     let events: Vec<&str> = body["transitions"]
         .as_array()
         .expect("transitions")
@@ -156,6 +162,86 @@ pub async fn the_same_delivery_replays_the_run(router: axum::Router) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(first["id"], second["id"]);
     assert_eq!(first["plan"]["summary"], second["plan"]["summary"]);
+}
+
+pub async fn invalid_factory_yml_fails_at_intake_and_names_the_key(router: axum::Router) {
+    let mut body = sample_issue(&["factory"], Some("bad-yml"));
+    body["repo"] = json!({
+        "default_branch": "main",
+        "factory_yml": "version: 2\nimage: rust:1.85\ntest: [\"cargo test\"]\nallowed_commands: [\"cargo\"]\n",
+        "agents_md": "do not plan this\n",
+        "markers": ["Cargo.toml"]
+    });
+    let (status, body, _) = call(router.clone(), post_run(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["stage"], "failed");
+    assert!(body["plan"].is_null());
+    assert_eq!(body["mode"], "plan_only");
+    assert_eq!(body["config_error"]["key"], "version");
+    let comment = body["intake_comment"].as_str().expect("comment");
+    assert!(comment.contains("`version`"));
+    assert!(comment.contains("failed at intake"));
+    assert!(comment.contains("sandbox was not started"));
+    let events: Vec<&str> = body["transitions"]
+        .as_array()
+        .expect("transitions")
+        .iter()
+        .map(|step| step["event"].as_str().expect("event"))
+        .collect();
+    assert_eq!(events, ["fail"]);
+
+    let id = body["id"].as_str().expect("id");
+    let (status, fetched, _) = call(
+        router,
+        Request::builder()
+            .uri(format!("/v1/runs/{id}"))
+            .body(Body::empty())
+            .expect("request"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(fetched["config_error"]["key"], "version");
+}
+
+pub async fn a_valid_factory_yml_is_executable(router: axum::Router) {
+    let yaml = include_str!("../../../../docs/examples/factory.rust.yml");
+    let mut body = sample_issue(&["factory"], Some("valid-yml"));
+    body["repo"] = json!({
+        "default_branch": "main",
+        "factory_yml": yaml,
+        "agents_md": "Prefer small diffs.\n",
+        "markers": ["Cargo.toml"]
+    });
+    let (status, body, _) = call(router, post_run(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["stage"], "plan");
+    assert_eq!(body["mode"], "execute");
+    assert_eq!(body["default_branch"], "main");
+    assert_eq!(body["repo_config"]["image"], "rust:1.85");
+    assert_eq!(body["agents_md"], "Prefer small diffs.\n");
+    assert!(body["intake_comment"].is_null());
+    assert!(body["config_error"].is_null());
+    let allowed = body["repo_config"]["allowed_commands"]
+        .as_array()
+        .expect("allowed");
+    assert_eq!(allowed[0], "cargo");
+}
+
+pub async fn a_pull_request_ref_is_not_a_default_branch(router: axum::Router) {
+    let mut body = sample_issue(&["factory"], None);
+    body["repo"] = json!({
+        "default_branch": "refs/pull/1/head",
+        "factory_yml": "version: 1\n"
+    });
+    let (status, body, _) = call(router, post_run(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_request");
+    assert!(
+        body["message"]
+            .as_str()
+            .expect("message")
+            .contains("refs/pull")
+    );
 }
 
 pub async fn missing_label_is_a_rejected_run(router: axum::Router) {

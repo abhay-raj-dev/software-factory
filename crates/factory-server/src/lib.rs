@@ -20,7 +20,7 @@ use std::sync::Arc;
 use axum::Router;
 use factory_core::{
     DisabledSandbox, FactoryConfig, IssueIntake, LlmProvider, MemoryStore, OpenedRun, Orchestrator,
-    OrchestratorError, RunStore, Sandbox, StubLlm, WorkflowRun,
+    OrchestratorError, RepoSnapshot, RunStore, Sandbox, StubLlm, WorkflowRun,
 };
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
@@ -39,6 +39,7 @@ trait Serve: Send + Sync {
     fn open_issue<'a>(
         &'a self,
         issue: IssueIntake,
+        repo: RepoSnapshot,
     ) -> Pin<Box<dyn Future<Output = Result<OpenedRun, OrchestratorError>> + Send + 'a>>;
 
     fn get<'a>(
@@ -56,8 +57,9 @@ where
     fn open_issue<'a>(
         &'a self,
         issue: IssueIntake,
+        repo: RepoSnapshot,
     ) -> Pin<Box<dyn Future<Output = Result<OpenedRun, OrchestratorError>> + Send + 'a>> {
-        Box::pin(Orchestrator::open_issue(self, issue))
+        Box::pin(Orchestrator::open_issue_with_repo(self, issue, repo))
     }
 
     fn get<'a>(

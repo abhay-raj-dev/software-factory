@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use factory_core::{
     DeliveryReservation, DisabledSandbox, Event, FactoryConfig, IssueIntake, LlmError, LlmProvider,
-    Orchestrator, Plan, RejectionReason, RunStore, Stage, StoreError, StubLlm, WorkflowRun,
+    Orchestrator, Plan, RejectionReason, RepoSnapshot, RunMode, RunStore, Stage, StoreError,
+    StubLlm, WorkflowRun,
 };
 use factory_store_pg::PgStore;
 
@@ -262,4 +263,84 @@ async fn a_rejected_delivery_is_stored_once(pool: sqlx::PgPool) {
         .expect("replay");
     assert!(!again.created);
     assert_eq!(again.run.id, opened.run.id);
+}
+
+#[sqlx::test]
+async fn repo_context_round_trips_and_invalid_config_is_failed(pool: sqlx::PgPool) {
+    let store = PgStore::new(pool.clone());
+    let orchestrator = Orchestrator::with_store(
+        StubLlm::new(),
+        DisabledSandbox,
+        FactoryConfig::default(),
+        store,
+    );
+    let yaml = include_str!("../../../docs/examples/factory.rust.yml");
+    let opened = orchestrator
+        .open_issue_with_repo(
+            issue(Some("configured")),
+            RepoSnapshot {
+                default_branch: Some("main".to_owned()),
+                factory_yml: Some(yaml.to_owned()),
+                factory_read_error: None,
+                agents_md: Some("Prefer small diffs.\n".to_owned()),
+                markers: vec!["Cargo.toml".to_owned()],
+            },
+        )
+        .await
+        .expect("open");
+    assert_eq!(opened.run.repo.mode, RunMode::Execute);
+    let loaded = orchestrator
+        .get(opened.run.id)
+        .await
+        .expect("get")
+        .expect("stored");
+    assert_eq!(loaded, opened.run);
+    assert_eq!(
+        loaded
+            .repo
+            .config
+            .as_ref()
+            .map(|config| config.image.as_str()),
+        Some("rust:1.85")
+    );
+    assert_eq!(
+        loaded.repo.agents_md.as_deref(),
+        Some("Prefer small diffs.\n")
+    );
+
+    let failed = orchestrator
+        .open_issue_with_repo(
+            issue(Some("bad-config")),
+            RepoSnapshot {
+                default_branch: Some("main".to_owned()),
+                factory_yml: Some(
+                    include_str!("../../../docs/examples/factory.rust.yml")
+                        .replace("version: 1", "version: 2"),
+                ),
+                ..RepoSnapshot::default()
+            },
+        )
+        .await
+        .expect("failed open");
+    assert_eq!(failed.run.stage, Stage::Failed);
+    let again = orchestrator
+        .get(failed.run.id)
+        .await
+        .expect("get")
+        .expect("stored");
+    assert_eq!(
+        again
+            .repo
+            .config_error
+            .as_ref()
+            .map(|fault| fault.key.as_str()),
+        Some("version")
+    );
+    let outcome: String = sqlx::query_scalar(
+        "select outcome from webhook_deliveries where delivery_id = 'bad-config'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("outcome");
+    assert_eq!(outcome, "failed");
 }

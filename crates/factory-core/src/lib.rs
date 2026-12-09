@@ -15,6 +15,7 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod config;
 mod domain;
 mod llm;
 mod orchestrator;
@@ -22,12 +23,17 @@ mod sandbox;
 mod store;
 mod workflow;
 
+pub use config::{
+    AGENTS_MD_MAX_BYTES, CommandDenial, ConfigFault, FACTORY_YML_MAX_BYTES, RepoCommand,
+    RepoConfig, RepoContext, RepoLanguage, RepoLimits, RepoPaths, RepoResolution, RepoSnapshot,
+    RunMode, authorize_command, detect_language, resolve_repo, truncate_agents_md,
+};
 pub use domain::{IssueIntake, Plan, RejectionReason, Transition, WorkflowRun, utc_now};
 pub use llm::{
     Completion, CompletionPurpose, CompletionRequest, LlmError, LlmProvider, STUB_MODEL, StubLlm,
 };
 pub use orchestrator::{
-    FactoryConfig, OpenedRun, Orchestrator, OrchestratorError, SCAFFOLD_PLAN_STEPS,
+    FactoryConfig, OpenedRun, Orchestrator, OrchestratorError, SCAFFOLD_PLAN_STEPS, ToolGateError,
 };
 pub use sandbox::{DisabledSandbox, Sandbox, SandboxError, ToolOutput, ToolRequest};
 pub use store::{DeliveryReservation, MemoryStore, RunStore, StoreError};

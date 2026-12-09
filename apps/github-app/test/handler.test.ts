@@ -86,6 +86,89 @@ describe("handleLabeledIssue", () => {
     expect(result).toEqual({ acted: false, reason: "not_planned", runId: "run-1" });
     expect(comments).toHaveLength(0);
   });
+
+  it("posts the intake comment when config is invalid and names the key", async () => {
+    const { core } = scriptedCore(
+      sampleRun({
+        stage: "failed",
+        plan: null,
+        mode: "plan_only",
+        intake_comment:
+          "## Software Factory stopped at intake\n\n`.github/factory.yml` is invalid at `version`.",
+        config_error: { key: "version", message: "must be 1" },
+      }),
+    );
+    const { commenter, comments } = recordingCommenter();
+
+    const result = await handleLabeledIssue({
+      label: "factory",
+      triggerLabel: "factory",
+      deliveryId: "delivery-1",
+      issue: sampleIssue(),
+      core,
+      commenter,
+    });
+
+    expect(result.acted).toBe(true);
+    expect(comments).toHaveLength(1);
+    expect(comments[0]?.body).toContain("`version`");
+    expect(comments[0]?.body).toContain("stopped at intake");
+    expect(comments[0]?.body).not.toContain("## Software Factory plan");
+  });
+
+  it("appends the plan-only guidance to the plan comment", async () => {
+    const { core } = scriptedCore(
+      sampleRun({
+        intake_comment: "This run is plan-only. The sandbox was not started.\n\n```yaml\nnpm test\n```",
+      }),
+    );
+    const { commenter, comments } = recordingCommenter();
+
+    await handleLabeledIssue({
+      label: "factory",
+      triggerLabel: "factory",
+      deliveryId: "delivery-1",
+      issue: sampleIssue(),
+      core,
+      commenter,
+    });
+
+    expect(comments[0]?.body).toContain("## Software Factory plan");
+    expect(comments[0]?.body).toContain("plan-only");
+    expect(comments[0]?.body).toContain("npm test");
+  });
+
+  it("sends the default-branch snapshot and not a pull request ref", async () => {
+    const { core, requests } = scriptedCore(sampleRun());
+    const { commenter } = recordingCommenter();
+
+    await handleLabeledIssue({
+      label: "factory",
+      triggerLabel: "factory",
+      deliveryId: "delivery-1",
+      issue: sampleIssue(),
+      core,
+      commenter,
+      repo: {
+        defaultBranch: "main",
+        files: {
+          factoryYml: "version: 1\n",
+          factoryReadError: null,
+          agentsMd: "Be careful.\n",
+          markers: ["Cargo.toml"],
+        },
+      },
+    });
+
+    expect(requests[0]?.repo).toEqual({
+      default_branch: "main",
+      factory_yml: "version: 1\n",
+      factory_read_error: null,
+      agents_md: "Be careful.\n",
+      markers: ["Cargo.toml"],
+    });
+    expect(JSON.stringify(requests[0])).not.toContain("refs/pull");
+  });
 });
 
 describe("splitRepository", () => {

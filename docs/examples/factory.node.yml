@@ -1,0 +1,17 @@
+version: 1
+image: node:22
+setup:
+  - npm ci
+test:
+  - npm test
+allowed_commands:
+  - npm
+  - npx
+limits:
+  max_test_attempts: 3
+  command_timeout: 10m
+  run_timeout: 45m
+paths:
+  deny:
+    - ".github/workflows/**"
+    - "**/*.pem"

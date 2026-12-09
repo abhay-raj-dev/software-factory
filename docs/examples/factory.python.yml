@@ -1,0 +1,17 @@
+version: 1
+image: python:3.12
+setup:
+  - pip install -r requirements.txt
+test:
+  - pytest
+allowed_commands:
+  - pip
+  - pytest
+limits:
+  max_test_attempts: 3
+  command_timeout: 10m
+  run_timeout: 45m
+paths:
+  deny:
+    - ".github/workflows/**"
+    - "**/*.pem"

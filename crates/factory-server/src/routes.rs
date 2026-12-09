@@ -11,7 +11,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use factory_core::{
-    FactoryConfig, IssueIntake, Plan, RejectionReason, Stage, Transition, WorkflowRun,
+    ConfigFault, FactoryConfig, IssueIntake, Plan, RejectionReason, RepoConfig, RepoSnapshot,
+    RunMode, Stage, Transition, WorkflowRun,
 };
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
@@ -131,6 +132,23 @@ pub struct CreateRunRequest {
     #[serde(default)]
     pub delivery_id: Option<String>,
     pub issue: IssueRequest,
+    /// Default-branch files. Absent means the caller did not read a repo,
+    /// which the core treats as plan-only.
+    #[serde(default)]
+    pub repo: Option<RepoFilesRequest>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RepoFilesRequest {
+    pub default_branch: String,
+    #[serde(default)]
+    pub factory_yml: Option<String>,
+    #[serde(default)]
+    pub factory_read_error: Option<String>,
+    #[serde(default)]
+    pub agents_md: Option<String>,
+    #[serde(default)]
+    pub markers: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -156,6 +174,18 @@ pub struct RunResponse {
     pub rejection_reason: Option<RejectionReason>,
     pub transitions: Vec<Transition>,
     pub created_at: DateTime<Utc>,
+    /// `plan_only` when `.github/factory.yml` is missing or invalid.
+    pub mode: RunMode,
+    /// Default branch the files were read from.
+    pub default_branch: Option<String>,
+    /// Resolved config. Null in plan-only mode.
+    pub repo_config: Option<RepoConfig>,
+    /// Truncated `AGENTS.md` from the default branch.
+    pub agents_md: Option<String>,
+    /// Comment for a missing or invalid config. Null when the file is valid.
+    pub intake_comment: Option<String>,
+    /// Set when the file was rejected. `key` is the offending key.
+    pub config_error: Option<ConfigFault>,
 }
 
 impl From<WorkflowRun> for RunResponse {
@@ -170,6 +200,12 @@ impl From<WorkflowRun> for RunResponse {
             rejection_reason: run.rejection_reason,
             transitions: run.history,
             created_at: run.created_at,
+            mode: run.repo.mode,
+            default_branch: run.repo.default_branch,
+            repo_config: run.repo.config,
+            agents_md: run.repo.agents_md,
+            intake_comment: run.repo.intake_comment,
+            config_error: run.repo.config_error,
         }
     }
 }
@@ -237,11 +273,11 @@ async fn create_run(
     if let Err(error) = authorize(&headers, state.api_token.as_deref()) {
         return error.into_response();
     }
-    let intake = match validate_intake(request) {
-        Ok(intake) => intake,
+    let (intake, repo) = match validate_intake(request) {
+        Ok(parsed) => parsed,
         Err(error) => return error.into_response(),
     };
-    match state.orchestrator.open_issue(intake).await {
+    match state.orchestrator.open_issue(intake, repo).await {
         Ok(opened) => {
             let status = if opened.created {
                 StatusCode::CREATED
@@ -293,7 +329,7 @@ fn authorize(headers: &HeaderMap, expected: Option<&str>) -> Result<(), ApiError
     }
 }
 
-fn validate_intake(request: CreateRunRequest) -> Result<IssueIntake, ApiError> {
+fn validate_intake(request: CreateRunRequest) -> Result<(IssueIntake, RepoSnapshot), ApiError> {
     let repository = request.repository.trim();
     if repository.len() > MAX_REPOSITORY_LEN || !valid_repository(repository) {
         return Err(ApiError::bad_request(
@@ -347,15 +383,110 @@ fn validate_intake(request: CreateRunRequest) -> Result<IssueIntake, ApiError> {
         None => None,
     };
 
-    Ok(IssueIntake {
-        repository: repository.to_owned(),
-        number: request.issue.number,
-        title: title.to_owned(),
-        body: request.issue.body,
-        labels,
-        html_url: html_url.to_owned(),
-        delivery_id,
+    let repo = match request.repo {
+        None => RepoSnapshot::default(),
+        Some(repo) => validate_repo(repo)?,
+    };
+
+    Ok((
+        IssueIntake {
+            repository: repository.to_owned(),
+            number: request.issue.number,
+            title: title.to_owned(),
+            body: request.issue.body,
+            labels,
+            html_url: html_url.to_owned(),
+            delivery_id,
+        },
+        repo,
+    ))
+}
+
+const MAX_BRANCH_LEN: usize = 255;
+const MAX_FACTORY_YML_LEN: usize = 256 * 1024;
+const MAX_AGENTS_MD_LEN: usize = 512 * 1024;
+const MAX_READ_ERROR_LEN: usize = 500;
+const MAX_MARKERS: usize = 500;
+const MAX_MARKER_LEN: usize = 255;
+
+fn validate_repo(repo: RepoFilesRequest) -> Result<RepoSnapshot, ApiError> {
+    let default_branch = repo.default_branch.trim();
+    if !valid_default_branch(default_branch) {
+        return Err(ApiError::bad_request(
+            "default_branch must be a branch name, not a refs/pull head",
+        ));
+    }
+    if let Some(factory_yml) = &repo.factory_yml
+        && factory_yml.len() > MAX_FACTORY_YML_LEN
+    {
+        return Err(ApiError::bad_request("factory_yml is too long"));
+    }
+    if let Some(agents_md) = &repo.agents_md
+        && agents_md.len() > MAX_AGENTS_MD_LEN
+    {
+        return Err(ApiError::bad_request("agents_md is too long"));
+    }
+    let factory_read_error = match repo.factory_read_error {
+        Some(value) => {
+            let value = value.trim();
+            if value.is_empty() {
+                None
+            } else if value.len() > MAX_READ_ERROR_LEN || value.chars().any(char::is_control) {
+                return Err(ApiError::bad_request(
+                    "factory_read_error must be at most 500 characters and contain no control characters",
+                ));
+            } else {
+                Some(value.to_owned())
+            }
+        }
+        None => None,
+    };
+    if repo.factory_yml.is_some() && factory_read_error.is_some() {
+        return Err(ApiError::bad_request(
+            "factory_yml and factory_read_error cannot both be set",
+        ));
+    }
+    if repo.markers.len() > MAX_MARKERS {
+        return Err(ApiError::bad_request("too many repo markers"));
+    }
+    let mut markers = Vec::with_capacity(repo.markers.len());
+    for marker in &repo.markers {
+        let marker = marker.trim();
+        if marker.is_empty()
+            || marker.len() > MAX_MARKER_LEN
+            || marker.contains('/')
+            || marker.contains('\\')
+            || marker.contains("..")
+            || marker.chars().any(char::is_control)
+        {
+            return Err(ApiError::bad_request(
+                "each repo marker must be a root file name",
+            ));
+        }
+        markers.push(marker.to_owned());
+    }
+    Ok(RepoSnapshot {
+        default_branch: Some(default_branch.to_owned()),
+        factory_yml: repo.factory_yml,
+        factory_read_error,
+        agents_md: repo.agents_md,
+        markers,
     })
+}
+
+fn valid_default_branch(branch: &str) -> bool {
+    (1..=MAX_BRANCH_LEN).contains(&branch.len())
+        && !branch.starts_with('-')
+        && !branch.starts_with("refs/")
+        && !branch.contains("..")
+        && !branch.contains("//")
+        && !branch.ends_with('/')
+        && !branch.ends_with('.')
+        && branch.chars().all(|c| {
+            !c.is_whitespace()
+                && !c.is_control()
+                && !matches!(c, '\\' | '@' | ':' | '~' | '^' | '*' | '?' | '[')
+        })
 }
 
 fn valid_repository(repository: &str) -> bool {

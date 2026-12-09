@@ -1,6 +1,11 @@
 import type { CoreClient } from "./core-client.js";
 import { renderPlanComment } from "./comment.js";
-import type { CreateRunRequest, IssueCommenter, IssueContext } from "./types.js";
+import type {
+  CreateRunRequest,
+  DefaultBranchFiles,
+  IssueCommenter,
+  IssueContext,
+} from "./types.js";
 
 export type HandleResult =
   | { acted: false; reason: "label_mismatch" }
@@ -15,6 +20,14 @@ export interface HandleInput {
   issue: IssueContext;
   core: CoreClient;
   commenter: IssueCommenter;
+  /**
+   * Files already read from the default branch.
+   * Absent when this process cannot call GitHub (dry-run).
+   */
+  repo?: {
+    defaultBranch: string;
+    files: DefaultBranchFiles;
+  };
 }
 
 /**
@@ -27,12 +40,19 @@ export async function handleLabeledIssue(input: HandleInput): Promise<HandleResu
   }
 
   const run = await input.core.createRun(toCreateRunRequest(input));
+  const { owner, repo } = splitRepository(input.issue.repository);
+  if (run.stage === "failed" && run.intake_comment) {
+    await input.commenter.createComment(
+      { owner, repo, issueNumber: input.issue.number },
+      run.intake_comment,
+    );
+    return { acted: true, runId: run.id, body: run.intake_comment };
+  }
   if (run.stage !== "plan" || run.plan === null) {
     return { acted: false, reason: "not_planned", runId: run.id };
   }
 
   const body = renderPlanComment(run, input.issue.htmlUrl);
-  const { owner, repo } = splitRepository(input.issue.repository);
   await input.commenter.createComment(
     { owner, repo, issueNumber: input.issue.number },
     body,
@@ -49,7 +69,7 @@ export function splitRepository(fullName: string): { owner: string; repo: string
 }
 
 function toCreateRunRequest(input: HandleInput): CreateRunRequest {
-  return {
+  const request: CreateRunRequest = {
     repository: input.issue.repository,
     delivery_id: input.deliveryId,
     issue: {
@@ -60,4 +80,14 @@ function toCreateRunRequest(input: HandleInput): CreateRunRequest {
       html_url: input.issue.htmlUrl,
     },
   };
+  if (input.repo) {
+    request.repo = {
+      default_branch: input.repo.defaultBranch,
+      factory_yml: input.repo.files.factoryYml,
+      factory_read_error: input.repo.files.factoryReadError,
+      agents_md: input.repo.files.agentsMd,
+      markers: input.repo.files.markers,
+    };
+  }
+  return request;
 }

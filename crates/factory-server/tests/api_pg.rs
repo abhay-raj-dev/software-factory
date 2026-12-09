@@ -47,6 +47,21 @@ async fn missing_label_is_a_rejected_run(pool: sqlx::PgPool) {
 }
 
 #[sqlx::test(migrations = "../factory-store-pg/migrations")]
+async fn invalid_factory_yml_fails_at_intake_and_names_the_key(pool: sqlx::PgPool) {
+    common::invalid_factory_yml_fails_at_intake_and_names_the_key(app(&pool, None)).await;
+}
+
+#[sqlx::test(migrations = "../factory-store-pg/migrations")]
+async fn a_valid_factory_yml_is_executable(pool: sqlx::PgPool) {
+    common::a_valid_factory_yml_is_executable(app(&pool, None)).await;
+}
+
+#[sqlx::test(migrations = "../factory-store-pg/migrations")]
+async fn a_pull_request_ref_is_not_a_default_branch(pool: sqlx::PgPool) {
+    common::a_pull_request_ref_is_not_a_default_branch(app(&pool, None)).await;
+}
+
+#[sqlx::test(migrations = "../factory-store-pg/migrations")]
 async fn invalid_requests_are_400(pool: sqlx::PgPool) {
     common::invalid_requests_are_400(app(&pool, None)).await;
 }

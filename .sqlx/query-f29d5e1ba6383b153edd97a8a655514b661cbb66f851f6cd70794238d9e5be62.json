@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            select\n                r.id,\n                r.repository,\n                r.issue_number,\n                r.issue_title,\n                r.issue_body,\n                r.issue_labels,\n                r.issue_html_url,\n                r.stage,\n                r.plan,\n                r.plan_hash,\n                r.rejection_reason,\n                r.provider,\n                r.pr_url,\n                r.transitions,\n                r.version,\n                r.created_at,\n                r.updated_at,\n                d.delivery_id as \"delivery_id?\"\n            from runs r\n            join webhook_deliveries d on d.run_id = r.id\n            where d.delivery_id = $1\n            ",
+  "query": "\n        select\n            r.id,\n            r.repository,\n            r.issue_number,\n            r.issue_title,\n            r.issue_body,\n            r.issue_labels,\n            r.issue_html_url,\n            r.stage,\n            r.plan,\n            r.plan_hash,\n            r.rejection_reason,\n            r.provider,\n            r.pr_url,\n            r.transitions,\n            r.version,\n            r.created_at,\n            r.updated_at,\n            r.repo_context,\n            d.delivery_id as \"delivery_id?\"\n        from runs r\n        left join webhook_deliveries d on d.run_id = r.id\n        where r.id = $1\n        ",
   "describe": {
     "columns": [
       {
@@ -192,6 +192,17 @@
       },
       {
         "ordinal": 17,
+        "name": "repo_context",
+        "type_info": "Jsonb",
+        "origin": {
+          "Table": {
+            "table": "runs",
+            "name": "repo_context"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
         "name": "delivery_id?",
         "type_info": "Text",
         "origin": {
@@ -204,7 +215,7 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
@@ -225,8 +236,9 @@
       false,
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "0a3033bb759a4a0ef1564e64fdec86cdab24e0b82bf9e0e305bb4df1fd371da6"
+  "hash": "f29d5e1ba6383b153edd97a8a655514b661cbb66f851f6cd70794238d9e5be62"
 }

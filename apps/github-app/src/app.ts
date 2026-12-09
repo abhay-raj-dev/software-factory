@@ -6,7 +6,7 @@ import type { AppConfig } from "./config.js";
 import type { CoreClient } from "./core-client.js";
 import { handleLabeledIssue } from "./handler.js";
 import { log } from "./log.js";
-import type { IssueCommenter, IssueContext } from "./types.js";
+import type { DefaultBranchFiles, IssueCommenter, IssueContext, RepoConfigSource } from "./types.js";
 
 export interface AppDeps {
   config: AppConfig;
@@ -17,6 +17,11 @@ export interface AppDeps {
    * Tests pass a fake.
    */
   commenterFor: (installationId: number | undefined) => Promise<IssueCommenter>;
+  /**
+   * Reads `.github/factory.yml` from the default branch when the app can
+   * authenticate. Dry-run omits it, and the core then stays plan-only.
+   */
+  repoSourceFor?: (installationId: number | undefined) => Promise<RepoConfigSource | undefined>;
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -38,6 +43,7 @@ export function createApp(deps: AppDeps): Hono {
       return;
     }
     const commenter = await deps.commenterFor(event.payload.installation?.id);
+    const repo = await readRepo(deps, event.payload.installation?.id, issue.repository, event.payload.repository.default_branch);
     const result = await handleLabeledIssue({
       label: labelName,
       triggerLabel: deps.config.triggerLabel,
@@ -45,6 +51,7 @@ export function createApp(deps: AppDeps): Hono {
       issue,
       core: deps.core,
       commenter,
+      repo,
     });
     if (result.acted) {
       log.info("posted plan comment", {
@@ -108,6 +115,23 @@ export function commenterForConfig(
   connect: ConnectInstallation,
 ): AppDeps["commenterFor"] {
   return (installationId) => createCommenter(config, installationId, connect);
+}
+
+async function readRepo(
+  deps: AppDeps,
+  installationId: number | undefined,
+  repository: string,
+  defaultBranch: string | undefined,
+): Promise<{ defaultBranch: string; files: DefaultBranchFiles } | undefined> {
+  if (!deps.repoSourceFor || !defaultBranch) {
+    return undefined;
+  }
+  const source = await deps.repoSourceFor(installationId);
+  if (!source) {
+    return undefined;
+  }
+  const files = await source.read(repository, defaultBranch);
+  return { defaultBranch, files };
 }
 
 function readIssue(payload: {

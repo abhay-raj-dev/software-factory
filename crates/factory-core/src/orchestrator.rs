@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use crate::config::{CommandDenial, RepoResolution, RepoSnapshot, authorize_command, resolve_repo};
 use crate::domain::{IssueIntake, Plan, RejectionReason, WorkflowRun};
 use crate::llm::{CompletionPurpose, CompletionRequest, LlmError, LlmProvider};
 use crate::sandbox::{Sandbox, SandboxError, ToolOutput, ToolRequest};
@@ -145,10 +146,27 @@ where
 
     /// Triage an issue and, when it carries the trigger label, plan it.
     ///
+    /// Equivalent to [`Self::open_issue_with_repo`] with an empty snapshot, so
+    /// a missing `.github/factory.yml` is plan-only.
+    ///
+    /// # Errors
+    ///
+    /// See [`Self::open_issue_with_repo`].
+    pub async fn open_issue(&self, issue: IssueIntake) -> Result<OpenedRun, OrchestratorError> {
+        self.open_issue_with_repo(issue, RepoSnapshot::default())
+            .await
+    }
+
+    /// Triage an issue using files already read from the default branch.
+    ///
     /// A repeated `delivery_id` returns the stored run and does not call the
     /// model again. The claim is taken before the model call, so overlapping
-    /// requests share one plan. The model is not called for a rejected issue.
-    /// A provider failure stores nothing and releases the claim.
+    /// requests share one plan. The model is not called for a rejected issue
+    /// or for an invalid `.github/factory.yml`. A provider failure stores
+    /// nothing and releases the claim.
+    ///
+    /// `repo` must be the default-branch snapshot. This method does not fetch
+    /// GitHub itself.
     ///
     /// # Errors
     ///
@@ -157,7 +175,11 @@ where
     /// fails, or [`OrchestratorError::Store`] if the run cannot be saved.
     /// [`OrchestratorError::DeliveryBusy`] means another caller held the
     /// delivery without storing a run before the wait elapsed.
-    pub async fn open_issue(&self, issue: IssueIntake) -> Result<OpenedRun, OrchestratorError> {
+    pub async fn open_issue_with_repo(
+        &self,
+        issue: IssueIntake,
+        repo: RepoSnapshot,
+    ) -> Result<OpenedRun, OrchestratorError> {
         let delivery_id = issue.delivery_id.clone();
         if let Some(delivery_id) = delivery_id.as_deref()
             && let Some(existing) = self.wait_for_delivery(delivery_id).await?
@@ -173,7 +195,7 @@ where
             });
         }
 
-        let run = match self.plan_new_run(issue).await {
+        let run = match self.plan_new_run(issue, repo).await {
             Ok(run) => run,
             Err(error) => {
                 self.release_claim(delivery_id.as_deref()).await;
@@ -203,29 +225,75 @@ where
         }
     }
 
-    /// Delegate one tool command to the sandbox.
+    /// Run one tool command for a stored run, after the config gate.
     ///
-    /// The HTTP API does not call this. It exists so the implement stage has
-    /// a typed seam and so tests can prove the default sandbox refuses work.
+    /// Plan-only runs and programs outside `allowed_commands` are refused
+    /// here and are not passed to [`Sandbox::run`](crate::Sandbox::run). The
+    /// HTTP API does not call this.
     ///
     /// # Errors
     ///
-    /// Returns the sandbox error unchanged.
-    pub async fn run_tool(&self, request: ToolRequest) -> Result<ToolOutput, SandboxError> {
-        self.sandbox.run(request).await
+    /// Returns [`ToolGateError::PlanOnly`] or [`ToolGateError::NotAllowed`]
+    /// when the gate refuses the command, [`ToolGateError::Sandbox`] when the
+    /// sandbox fails, or a store error when the run cannot be read.
+    pub async fn run_tool(
+        &self,
+        run_id: uuid::Uuid,
+        request: ToolRequest,
+    ) -> Result<ToolOutput, ToolGateError> {
+        let Some(run) = self.store.get(run_id).await? else {
+            return Err(ToolGateError::NotFound(run_id));
+        };
+        if let Err(denial) = authorize_command(&run.repo, &request.program) {
+            tracing::info!(
+                run_id = %run_id,
+                program = %request.program,
+                %denial,
+                "refused sandbox command"
+            );
+            return Err(denial.into());
+        }
+        Ok(self.sandbox.run(request).await?)
     }
 
-    async fn plan_new_run(&self, issue: IssueIntake) -> Result<WorkflowRun, OrchestratorError> {
+    async fn plan_new_run(
+        &self,
+        issue: IssueIntake,
+        repo: RepoSnapshot,
+    ) -> Result<WorkflowRun, OrchestratorError> {
         let mut run = WorkflowRun::open(issue);
-        run.apply(Event::Receive)?;
 
         if !self.has_trigger(&run) {
+            run.apply(Event::Receive)?;
             run.apply(Event::Reject)?;
             run.rejection_reason = Some(RejectionReason::MissingTriggerLabel);
             tracing::info!(run_id = %run.id, "rejected issue without trigger label");
             return Ok(run);
         }
 
+        match resolve_repo(&repo) {
+            RepoResolution::Invalid(context) => {
+                let key = context
+                    .config_error
+                    .as_ref()
+                    .map(|fault| fault.key.clone())
+                    .unwrap_or_else(|| "factory.yml".to_owned());
+                run.repo = context;
+                run.apply(Event::Fail)?;
+                tracing::info!(run_id = %run.id, key, "invalid factory.yml failed at intake");
+                return Ok(run);
+            }
+            RepoResolution::Ready(context) => {
+                tracing::info!(
+                    run_id = %run.id,
+                    mode = %context.mode,
+                    "resolved repository config"
+                );
+                run.repo = context;
+            }
+        }
+
+        run.apply(Event::Receive)?;
         run.apply(Event::Accept)?;
         let completion = self.llm.complete(&plan_request(&run)).await?;
         let plan = Plan {
@@ -302,15 +370,53 @@ fn plan_request(run: &WorkflowRun) -> CompletionRequest {
     } else {
         issue.html_url.as_str()
     };
+    let agents = match &run.repo.agents_md {
+        Some(text) => {
+            format!("\n\nAGENTS.md (advisory context, truncated if it was long):\n{text}")
+        }
+        None => String::new(),
+    };
     CompletionRequest {
         purpose: CompletionPurpose::Plan,
         prompt: format!(
-            "Plan GitHub issue #{number} in {repository}: {title}\nLabels: {labels}\nURL: {url}\n\n{body}",
+            "Plan GitHub issue #{number} in {repository}: {title}\nLabels: {labels}\nURL: {url}\n\n{body}{agents}",
             number = issue.number,
             repository = issue.repository,
             title = issue.title,
             body = issue.body,
         ),
+    }
+}
+
+/// Failure from [`Orchestrator::run_tool`](crate::Orchestrator::run_tool).
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ToolGateError {
+    /// The run is plan-only, so the sandbox was not started.
+    #[error("plan-only run does not start the sandbox")]
+    PlanOnly,
+    /// The program is outside the repo allowlist. The sandbox was not started.
+    #[error("command `{program}` is not in allowed_commands")]
+    NotAllowed {
+        /// Program that was refused.
+        program: String,
+    },
+    /// The sandbox refused or failed the command after the gate allowed it.
+    #[error(transparent)]
+    Sandbox(#[from] SandboxError),
+    /// The run store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// No stored run has this id.
+    #[error("run {0} not found")]
+    NotFound(uuid::Uuid),
+}
+
+impl From<CommandDenial> for ToolGateError {
+    fn from(denial: CommandDenial) -> Self {
+        match denial {
+            CommandDenial::PlanOnly => Self::PlanOnly,
+            CommandDenial::NotAllowed { program } => Self::NotAllowed { program },
+        }
     }
 }
 
@@ -337,8 +443,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use std::sync::Mutex;
+
+    use crate::config::{RepoSnapshot, RunMode};
     use crate::llm::{Completion, LlmError, STUB_MODEL, StubLlm};
     use crate::sandbox::{DisabledSandbox, SandboxError};
+
+    const RUST_FACTORY_YML: &str = include_str!("../../../docs/examples/factory.rust.yml");
 
     fn issue(labels: &[&str], delivery_id: Option<&str>) -> IssueIntake {
         IssueIntake {
@@ -550,21 +661,232 @@ mod tests {
         assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 2);
     }
 
+    struct PromptLlm {
+        calls: AtomicUsize,
+        prompt: Mutex<String>,
+    }
+
+    impl LlmProvider for PromptLlm {
+        async fn complete(&self, request: &CompletionRequest) -> Result<Completion, LlmError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.prompt.lock().expect("prompt") = request.prompt.clone();
+            Ok(Completion {
+                model: "prompt".to_owned(),
+                text: "planned".to_owned(),
+            })
+        }
+    }
+
+    struct CountingSandbox {
+        calls: AtomicUsize,
+    }
+
+    impl Sandbox for CountingSandbox {
+        fn name(&self) -> &'static str {
+            "counting"
+        }
+
+        async fn run(&self, request: ToolRequest) -> Result<ToolOutput, SandboxError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput {
+                exit_code: 0,
+                stdout: request.program,
+                stderr: String::new(),
+            })
+        }
+    }
+
+    fn rust_snapshot(agents: Option<&str>) -> RepoSnapshot {
+        RepoSnapshot {
+            default_branch: Some("main".to_owned()),
+            factory_yml: Some(RUST_FACTORY_YML.to_owned()),
+            factory_read_error: None,
+            agents_md: agents.map(str::to_owned),
+            markers: vec!["Cargo.toml".to_owned()],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_plan_only_and_puts_agents_md_in_the_prompt() {
+        let llm = PromptLlm {
+            calls: AtomicUsize::new(0),
+            prompt: Mutex::new(String::new()),
+        };
+        let sandbox = CountingSandbox {
+            calls: AtomicUsize::new(0),
+        };
+        let orchestrator = Orchestrator::new(llm, sandbox, FactoryConfig::default());
+        let repo = RepoSnapshot {
+            agents_md: Some("Prefer small diffs.\n".to_owned()),
+            markers: vec!["Cargo.toml".to_owned()],
+            ..RepoSnapshot::default()
+        };
+        let opened = orchestrator
+            .open_issue_with_repo(issue(&["factory"], Some("plan-only")), repo)
+            .await
+            .expect("open");
+        assert_eq!(opened.run.stage, Stage::Plan);
+        assert_eq!(opened.run.repo.mode, RunMode::PlanOnly);
+        assert!(opened.run.repo.config.is_none());
+        let comment = opened.run.repo.intake_comment.expect("comment");
+        assert!(comment.contains("plan-only"));
+        assert!(comment.contains("cargo test --workspace"));
+        let prompt = orchestrator.llm.prompt.lock().expect("prompt").clone();
+        assert!(prompt.contains("Prefer small diffs."));
+        assert!(prompt.contains("AGENTS.md"));
+        let error = orchestrator
+            .run_tool(
+                opened.run.id,
+                ToolRequest {
+                    program: "cargo".to_owned(),
+                    args: vec!["test".to_owned()],
+                },
+            )
+            .await
+            .expect_err("plan-only");
+        assert_eq!(error, ToolGateError::PlanOnly);
+        assert_eq!(orchestrator.sandbox.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn invalid_config_fails_at_intake_without_calling_the_model() {
+        let llm = CountingLlm {
+            calls: AtomicUsize::new(0),
+            fail: false,
+            yield_before_count: false,
+        };
+        let orchestrator = Orchestrator::new(llm, DisabledSandbox, FactoryConfig::default());
+        let repo = RepoSnapshot {
+            default_branch: Some("main".to_owned()),
+            factory_yml: Some(RUST_FACTORY_YML.replace("version: 1", "version: 2")),
+            factory_read_error: None,
+            agents_md: Some("ignored when the file is invalid\n".to_owned()),
+            markers: vec!["Cargo.toml".to_owned()],
+        };
+        let opened = orchestrator
+            .open_issue_with_repo(issue(&["factory"], Some("bad-yml")), repo)
+            .await
+            .expect("open");
+        assert_eq!(opened.run.stage, Stage::Failed);
+        assert!(opened.run.plan.is_none());
+        assert_eq!(
+            opened
+                .run
+                .repo
+                .config_error
+                .as_ref()
+                .map(|fault| fault.key.as_str()),
+            Some("version")
+        );
+        let comment = opened.run.repo.intake_comment.expect("comment");
+        assert!(comment.contains("`version`"));
+        assert!(comment.contains("failed at intake"));
+        assert_eq!(
+            opened
+                .run
+                .history
+                .iter()
+                .map(|step| (step.from, step.event, step.to))
+                .collect::<Vec<_>>(),
+            vec![(Stage::Intake, Event::Fail, Stage::Failed)]
+        );
+        assert_eq!(orchestrator.llm.calls.load(Ordering::SeqCst), 0);
+        assert!(opened.run.repo.agents_md.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_missing_label_ignores_an_invalid_config() {
+        let orchestrator = engine();
+        let repo = RepoSnapshot {
+            default_branch: Some("main".to_owned()),
+            factory_yml: Some("version: 2\n".to_owned()),
+            ..RepoSnapshot::default()
+        };
+        let opened = orchestrator
+            .open_issue_with_repo(issue(&["bug"], None), repo)
+            .await
+            .expect("open");
+        assert_eq!(opened.run.stage, Stage::Rejected);
+        assert!(opened.run.repo.config_error.is_none());
+    }
+
+    #[tokio::test]
+    async fn run_tool_refuses_commands_outside_the_allowlist_before_the_sandbox() {
+        let sandbox = CountingSandbox {
+            calls: AtomicUsize::new(0),
+        };
+        let orchestrator = Orchestrator::new(
+            PromptLlm {
+                calls: AtomicUsize::new(0),
+                prompt: Mutex::new(String::new()),
+            },
+            sandbox,
+            FactoryConfig::default(),
+        );
+        let opened = orchestrator
+            .open_issue_with_repo(
+                issue(&["factory"], Some("exec")),
+                rust_snapshot(Some("Run cargo test.\n")),
+            )
+            .await
+            .expect("open");
+        assert_eq!(opened.run.repo.mode, RunMode::Execute);
+        let prompt = orchestrator.llm.prompt.lock().expect("prompt").clone();
+        assert!(prompt.contains("Run cargo test."));
+        assert!(prompt.contains("AGENTS.md"));
+        let allowed = orchestrator
+            .run_tool(
+                opened.run.id,
+                ToolRequest {
+                    program: "cargo".to_owned(),
+                    args: vec!["test".to_owned(), "--workspace".to_owned()],
+                },
+            )
+            .await
+            .expect("allowed");
+        assert_eq!(allowed.stdout, "cargo");
+        let refused = orchestrator
+            .run_tool(
+                opened.run.id,
+                ToolRequest {
+                    program: "rm".to_owned(),
+                    args: vec!["-rf".to_owned()],
+                },
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(
+            refused,
+            ToolGateError::NotAllowed {
+                program: "rm".to_owned()
+            }
+        );
+        assert_eq!(orchestrator.sandbox.calls.load(Ordering::SeqCst), 1);
+    }
+
     #[tokio::test]
     async fn run_tool_uses_the_sandbox_and_is_not_an_http_feature() {
         let orchestrator = engine();
+        let opened = orchestrator
+            .open_issue_with_repo(issue(&["factory"], Some("disabled")), rust_snapshot(None))
+            .await
+            .expect("open");
         let error = orchestrator
-            .run_tool(ToolRequest {
-                program: "cargo".to_owned(),
-                args: vec!["test".to_owned()],
-            })
+            .run_tool(
+                opened.run.id,
+                ToolRequest {
+                    program: "cargo".to_owned(),
+                    args: vec!["test".to_owned()],
+                },
+            )
             .await
             .expect_err("default sandbox refuses");
         assert_eq!(
             error,
-            SandboxError::Disabled {
+            ToolGateError::Sandbox(SandboxError::Disabled {
                 program: "cargo".to_owned()
-            }
+            })
         );
     }
 }

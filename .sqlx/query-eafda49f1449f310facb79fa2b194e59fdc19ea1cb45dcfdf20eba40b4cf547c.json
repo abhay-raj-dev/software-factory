@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        insert into runs (\n            id,\n            repository,\n            issue_number,\n            issue_title,\n            issue_body,\n            issue_labels,\n            issue_html_url,\n            stage,\n            plan,\n            plan_hash,\n            rejection_reason,\n            provider,\n            model,\n            pr_url,\n            transitions,\n            version,\n            created_at,\n            updated_at,\n            repo_context\n        ) values (\n            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19\n        )\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Int8",
+        "Timestamptz",
+        "Timestamptz",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eafda49f1449f310facb79fa2b194e59fdc19ea1cb45dcfdf20eba40b4cf547c"
+}
