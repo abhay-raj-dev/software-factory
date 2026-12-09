@@ -76,7 +76,7 @@ describe("app manifest", () => {
     expect(() => parseAppManifest(`${manifestYaml}workflows: write\n`)).toThrow(ManifestError);
     expect(() =>
       parseAppManifest(manifestYaml.replace("public: false", "public: false\nname: Other")),
-    ).toThrow(/unique/);
+    ).toThrow(/duplicate key/);
     expect(() => assertRegistrationPolicy(parseAppManifest(manifestYaml.replace("public: false", "public: true")))).toThrow(
       /public/,
     );

@@ -22,7 +22,7 @@ export interface SetupPrefill {
 export interface SetupHttpDeps {
   manifest: AppManifest;
   state: string;
-  /** Loopback port this server is bound to. `Host` must be `127.0.0.1` on that port. */
+  /** Loopback port this server is bound to. `Host` must be `127.0.0.1` or `localhost` on that port. */
   port: number;
   redirectUrl: string;
   prefill: SetupPrefill;
@@ -310,8 +310,9 @@ function githubErrorMessage(text: string): string {
 }
 
 function assertLocalRequest(req: IncomingMessage, port: number): void {
-  if (req.headers.host !== `127.0.0.1:${port}`) {
-    throw new SetupError("setup only accepts requests to 127.0.0.1");
+  const host = req.headers.host?.toLowerCase();
+  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) {
+    throw new SetupError("setup only accepts requests to 127.0.0.1 or localhost");
   }
   if (req.headers["sec-fetch-site"] === "cross-site") {
     throw new SetupError("cross-site setup requests are refused");

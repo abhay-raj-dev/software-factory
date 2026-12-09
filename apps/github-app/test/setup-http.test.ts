@@ -119,6 +119,18 @@ describe("setup http", () => {
     });
     expect(crossSite.status).toBe(400);
     expect(crossSite.text).toMatch(/cross-site/);
+
+    const local = await rawRequest(ctx.port, {
+      method: "POST",
+      path: "/register",
+      headers: {
+        host: `localhost:${ctx.port}`,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: registrationBody(),
+    });
+    expect(local.status).toBe(200);
+    expect(local.text).toContain("https://github.com/organizations/acme/settings/apps/new");
   });
 
   it("writes credentials only when the registered grant matches", async () => {
